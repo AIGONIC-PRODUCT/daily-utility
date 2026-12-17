@@ -12,7 +12,7 @@
     "preview": "npm run preview --workspace=@worker-connect/web",
     "mobile": "npm run start --workspace=@worker-connect/mobile",
     "android:sync": "npm run build && npx cap sync android",
-    "android:release": "npm run android:sync && (cd android && JAVA_HOME=\"$([ -d /usr/lib/jvm/java-21-openjdk-amd64 ] && echo /usr/lib/jvm/java-21-openjdk-amd64 || echo \"$JAVA_HOME\")\" ./gradlew assembleRelease)",
+    "android:release": "npm run android:sync && (cd android && JAVA_HOME=\"$([ -d /usr/lib/jvm/java-21-openjdk-amd64 ] && echo /usr/lib/jvm/java-21-openjdk-amd64 || echo \"$JAVA_HOME\")\" ./gradlew assembleRelease bundleRelease)",
     "test:e2e": "npm run build --workspace=@worker-connect/web && playwright test"
   },
   "devDependencies": {
