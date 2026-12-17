@@ -1,0 +1,139 @@
+from typing import Any
+
+from sqlalchemy import MetaData, Table, func, select
+
+from config.database import SessionLocal, engine
+
+_metadata = MetaData()
+_reflected_tables: dict[str, Table] | None = None
+
+
+def _get_catalog_tables() -> dict[str, Table]:
+    """Lazily reflect read-only Backend tables without duplicating ORM models."""
+    global _reflected_tables
+    if _reflected_tables is None:
+        if engine is None:
+            raise RuntimeError("DATABASE_URL is not configured")
+        _metadata.reflect(
+            bind=engine,
+            only=["services", "worker_profiles", "users", "bookings", "reviews"],
+        )
+        _reflected_tables = dict(_metadata.tables)
+    return _reflected_tables
+
+
+def query_services_and_professionals_sync(
+    query: str,
+    category: str | None = None,
+    location: str | None = None,
+    limit: int = 5,
+) -> dict[str, Any]:
+    """Run a single-round-trip read-only catalog + approved professionals query."""
+    if SessionLocal is None:
+        raise RuntimeError("DATABASE_URL is not configured")
+    tables = _get_catalog_tables()
+    services_t = tables["services"]
+    bookings_t = tables["bookings"]
+    reviews_t = tables["reviews"]
+    users_t = tables["users"]
+    profiles_t = tables["worker_profiles"]
+
+    bounded_limit = max(1, min(limit, 20))
+    terms = [t for t in query.casefold().split() if t]
+
+    with SessionLocal() as db:
+        rating_subq = (
+            select(
+                bookings_t.c.service_id.label("service_id"),
+                func.avg(reviews_t.c.rating).label("avg_rating"),
+                func.count(reviews_t.c.id).label("review_count"),
+            )
+            .select_from(reviews_t.join(bookings_t, reviews_t.c.booking_id == bookings_t.c.id))
+            .group_by(bookings_t.c.service_id)
+            .subquery()
+        )
+        svc_rows = db.execute(
+            select(
+                services_t.c.id,
+                services_t.c.name,
+                services_t.c.category,
+                services_t.c.worker_category,
+                services_t.c.description,
+                services_t.c.base_price,
+                services_t.c.duration,
+                rating_subq.c.avg_rating,
+                rating_subq.c.review_count,
+            )
+            .select_from(services_t.outerjoin(rating_subq, services_t.c.id == rating_subq.c.service_id))
+            .where(services_t.c.active.is_(True))
+            .order_by(services_t.c.name)
+        ).all()
+
+        matched_services = []
+        for row in svc_rows:
+            if category and category.casefold() not in {
+                str(row.category).casefold(),
+                str(row.worker_category).casefold(),
+            }:
+                continue
+            haystack = f"{row.name} {row.category} {row.worker_category} {row.description}".casefold()
+            score = sum(1 for term in terms if term in haystack) if terms else 1
+            if score > 0:
+                matched_services.append((
+                    score,
+                    {
+                        "id": row.id,
+                        "name": row.name,
+                        "category": row.category,
+                        "worker_category": row.worker_category,
+                        "description": row.description,
+                        "base_price": float(row.base_price),
+                        "duration": row.duration,
+                        "rating": round(float(row.avg_rating or 0), 1),
+                        "review_count": int(row.review_count or 0),
+                    },
+                ))
+        matched_services.sort(key=lambda item: (-item[0], item[1]["name"]))
+        services_out = [item[1] for item in matched_services[:bounded_limit]]
+        if not services_out:
+            return {"services": [], "professionals": []}
+
+        worker_categories = {s["worker_category"].casefold() for s in services_out}
+        prof_stmt = (
+            select(
+                users_t.c.id,
+                users_t.c.name,
+                profiles_t.c.category,
+                profiles_t.c.skills,
+                profiles_t.c.experience_years,
+                profiles_t.c.availability,
+                profiles_t.c.location,
+            )
+            .select_from(users_t.join(profiles_t, profiles_t.c.user_id == users_t.c.id))
+            .where(
+                users_t.c.is_active.is_(True),
+                profiles_t.c.verification_status == "Approved",
+                func.lower(profiles_t.c.category).in_(worker_categories),
+            )
+        )
+        if location and location.strip():
+            prof_stmt = prof_stmt.where(profiles_t.c.location.ilike(f"%{location.strip()}%"))
+        prof_rows = db.execute(prof_stmt.limit(bounded_limit)).all()
+
+        professionals_out = [
+            {
+                "id": row.id,
+                "name": row.name,
+                "category": row.category,
+                "skills": row.skills,
+                "experience_years": row.experience_years,
+                "availability": row.availability,
+                "location": row.location,
+            }
+            for row in prof_rows
+        ]
+
+    return {
+        "services": services_out,
+        "professionals": professionals_out,
+    }

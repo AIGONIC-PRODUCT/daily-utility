@@ -1,0 +1,1122 @@
+import { test, expect } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/services', async (route) => route.fulfill({ json: [
+    { id: 1, name: 'Deep Home Cleaning', category: 'Housekeeping', worker_category: 'Housekeeping', description: 'A careful clean for the whole home.', base_price: 49, duration: '2–3 hrs', rating: 4.9, review_count: 312 },
+    { id: 2, name: 'Pipe & Faucet Fix', category: 'Plumbing', worker_category: 'Plumbing', description: 'Leak checks and faucet repairs.', base_price: 39, duration: '1–2 hrs', rating: 4.8, review_count: 186 },
+  ] }));
+  await page.route('**/api/auth/me', async (route) => route.fulfill({ status: 401, json: { detail: 'Not signed in' } }));
+  await page.route('**/api/worker/dashboard', async (route) => route.fulfill({ json: {
+    jobs: [],
+    is_available: false,
+    verification_status: 'Approved',
+    earnings_completed: 0,
+  } }));
+  await page.route('**/api/agency/dashboard', async (route) => route.fulfill({ json: {
+    workers_total: 0,
+    workers_pending: 0,
+    bookings_total: 0,
+    bookings_pending: 0,
+    completed_total: 0,
+    revenue_paid: 0,
+  } }));
+  await page.route('**/api/sample-providers**', async (route) => route.fulfill({ json: {
+    notice: 'Illustrative listings from the supplied sample dataset. These profiles are not verified or bookable.',
+    currency: 'INR',
+    total: 2,
+    providers: [
+      { id: 'PRV001', name: 'Karthik Technicians', category: 'Plumbing', address_sample: 'Bharathi Nagar, Podanur, Coimbatore', region: 'South', district: 'Coimbatore', estimated_price_min: 300, estimated_price_max: 600, rating: 4.6, review_count: 284, experience_years: 5, availability: 'Available', is_sample: true },
+      { id: 'PRV002', name: 'Vijay Technicians', category: 'Electrical', address_sample: 'Saibaba Colony, Coimbatore', region: 'West', district: 'Coimbatore', estimated_price_min: 400, estimated_price_max: 550, rating: 4.4, review_count: 292, experience_years: 17, availability: 'Busy', is_sample: true },
+    ],
+  } }));
+});
+
+test('home and services adapt at mobile, tablet and desktop widths', async ({ page }) => {
+  for (const width of [360, 768, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: /Good morning/ })).toBeVisible();
+    const searchTop = await page.locator('.home-search').evaluate((element) => element.getBoundingClientRect().top);
+    const greetingTop = await page.locator('.welcome-row').first().evaluate((element) => element.getBoundingClientRect().top);
+    expect(searchTop).toBeLessThan(greetingTop);
+    await expect(page.getByRole('heading', { name: 'Local provider samples' })).toBeVisible();
+    await expect(page.getByText('Karthik Technicians')).toBeVisible();
+    const dimensions = await page.evaluate(() => ({ viewport: document.documentElement.clientWidth, content: document.documentElement.scrollWidth }));
+    expect(dimensions.content).toBeLessThanOrEqual(dimensions.viewport + 1);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Coimbatore, Tamil Nadu provider directory' }).click();
+  await expect(page).toHaveURL(/\/services\?directory=coimbatore#providers$/);
+  await page.locator('.bottom-nav').getByRole('link', { name: /Services/ }).click();
+  await expect(page.getByRole('heading', { name: 'All services' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Pipe & Faucet Fix/ })).toBeVisible();
+});
+
+test('desktop service cards respond to pointer movement', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile-chromium', 'Pointer tilt is only enabled for fine pointers.');
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/services');
+  const card = page.locator('.service-card').first();
+  await card.scrollIntoViewIfNeeded();
+  const bounds = await card.boundingBox();
+  expect(bounds).not.toBeNull();
+  await page.mouse.move(bounds.x + bounds.width * 0.75, bounds.y + bounds.height * 0.35);
+  await expect.poll(() => card.evaluate((element) => element.style.getPropertyValue('--tilt-x'))).not.toBe('');
+  const helpButton = page.locator('.support-fab');
+  const helpBounds = await helpButton.boundingBox();
+  expect(helpBounds).not.toBeNull();
+  await page.mouse.move(helpBounds.x + helpBounds.width * 0.75, helpBounds.y + helpBounds.height * 0.35);
+  await expect.poll(() => helpButton.evaluate((element) => getComputedStyle(element).transform)).not.toBe('none');
+});
+
+test('Coimbatore sample directory filters by availability and region', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/services');
+  await page.getByLabel('Filter by sample availability').selectOption('Busy');
+  await expect(page.getByText('Vijay Technicians')).toBeVisible();
+  await expect(page.getByText('Karthik Technicians')).toHaveCount(0);
+  await page.getByLabel('Filter by region').selectOption('West');
+  await expect(page.getByText('Vijay Technicians')).toBeVisible();
+  await expect(page.getByText(/not verified or bookable/)).toBeVisible();
+});
+
+test('service detail opens an accessible booking sheet', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/service/1');
+  await page.getByRole('button', { name: /Book this service/ }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.getByLabel('Preferred date and time')).toBeVisible();
+  await expect(page.getByLabel('Service address')).toBeVisible();
+});
+
+test('customers can review a completed booking and book the service again', async ({ page }) => {
+  let savedReview = null;
+  await page.addInitScript(() => localStorage.setItem('worker-connect.access-token', 'test-token'));
+  await page.route('**/api/auth/me', (route) => route.fulfill({ json: {
+    id: 'customer-1',
+    name: 'Test Customer',
+    role: 'customer',
+    email: 'customer@example.test',
+  } }));
+  await page.route('**/api/bookings/booking-review-1', (route) => route.fulfill({ json: {
+    id: 'booking-review-1',
+    code: 'WC-TEST-1',
+    customer_id: 'customer-1',
+    worker_id: 'worker-1',
+    worker: 'Test Worker',
+    service_id: 1,
+    service: 'Deep Home Cleaning',
+    category: 'Housekeeping',
+    status: 'completed',
+    date: new Date().toISOString(),
+    address: '42 Test Street',
+    amount: 49,
+    events: [],
+  } }));
+  await page.route('**/api/invoices/booking-review-1', (route) => route.fulfill({ json: {
+    invoice_number: 'INV-TEST-1',
+    total_amount: 49,
+    payment_status: 'unpaid',
+  } }));
+  await page.route('**/api/bookings/booking-review-1/review', async (route) => {
+    if (route.request().method() === 'POST') {
+      savedReview = route.request().postDataJSON();
+      await route.fulfill({ json: { ...savedReview, id: 'review-1', booking_id: 'WC-TEST-1' } });
+      return;
+    }
+    await route.fulfill({ json: savedReview });
+  });
+  await page.goto('/booking/booking-review-1');
+  await expect(page.getByRole('heading', { name: 'Rate your experience' })).toBeVisible();
+  await page.getByLabel('Rating').selectOption('4');
+  await page.getByLabel('Review (optional)').fill('On time and careful.');
+  await page.getByRole('button', { name: 'Submit review' }).click();
+  await expect(page.getByRole('heading', { name: 'Your review' })).toBeVisible();
+  await expect(page.getByText('On time and careful.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Book this service again' })).toBeVisible();
+  expect(savedReview).toEqual({ rating: 4, comment: 'On time and careful.' });
+  await page.getByRole('button', { name: 'Book this service again' }).click();
+  await expect(page).toHaveURL(/\/service\/1$/);
+  await expect(page.getByRole('heading', { name: 'Deep Home Cleaning' })).toBeVisible();
+});
+
+test('worker can request itemized extra charges from the active job status page', async ({ page }) => {
+  let booking = {
+    id: 'booking-charge-1',
+    code: 'WC-CHARGE-1',
+    customer_id: 'customer-1',
+    worker_id: 'worker-1',
+    worker: 'Test Worker',
+    service_id: 2,
+    service: 'Pipe & Faucet Fix',
+    category: 'Plumbing',
+    status: 'in_progress',
+    date: new Date().toISOString(),
+    address: '42 Test Street',
+    amount: 39,
+    events: [],
+    charges: [],
+  };
+  let chargePayload;
+  await page.addInitScript(() => localStorage.setItem('worker-connect.access-token', 'test-token'));
+  await page.route('**/api/auth/me', (route) => route.fulfill({ json: {
+    id: 'worker-1',
+    name: 'Test Worker',
+    role: 'worker',
+    email: 'worker@example.test',
+  } }));
+  await page.route('**/api/bookings/booking-charge-1', (route) => route.fulfill({ json: booking }));
+  await page.route('**/api/bookings/booking-charge-1/charges', async (route) => {
+    chargePayload = route.request().postDataJSON();
+    booking.charges = [{
+      id: 'charge-1',
+      description: chargePayload.description,
+      items: chargePayload.items,
+      labour_amount: chargePayload.labour_amount,
+      requested_amount: 275,
+      status: 'pending',
+      decision_note: null,
+    }];
+    await route.fulfill({ status: 201, json: booking.charges[0] });
+  });
+  await page.goto('/booking/booking-charge-1');
+  await expect(page.getByRole('heading', { name: 'Request additional charges' })).toBeVisible();
+  await page.getByLabel('Description of additional work').fill('Replace damaged pipe section');
+  await page.getByLabel('Material 1').fill('Pipe section');
+  await page.getByLabel('Unit price (₹)').fill('100');
+  await page.getByLabel('Quantity').fill('2');
+  await page.getByLabel('Additional labour (₹)').fill('75');
+  await page.getByRole('button', { name: 'Send for customer approval' }).click();
+  await expect(page.getByRole('heading', { name: 'Additional charges', exact: true })).toBeVisible();
+  await expect(page.getByText('₹275')).toBeVisible();
+  expect(chargePayload).toMatchObject({
+    description: 'Replace damaged pipe section',
+    items: [{ name: 'Pipe section', quantity: 2, unit_price: 100 }],
+    labour_amount: 75,
+  });
+});
+
+test('customers can reschedule or cancel eligible bookings with a visible zero fee', async ({ page }) => {
+  let booking = {
+    id: 'booking-change-1',
+    code: 'WC-CHANGE-1',
+    customer_id: 'customer-1',
+    worker_id: 'worker-1',
+    worker: 'Test Worker',
+    service_id: 1,
+    service: 'Deep Home Cleaning',
+    category: 'Housekeeping',
+    status: 'assigned',
+    date: new Date(Date.now() + 86400000).toISOString(),
+    address: '42 Test Street',
+    amount: 49,
+    events: [],
+    charges: [],
+  };
+  let reschedulePayload;
+  let cancelPayload;
+  await page.addInitScript(() => localStorage.setItem('worker-connect.access-token', 'test-token'));
+  await page.route('**/api/auth/me', (route) => route.fulfill({ json: {
+    id: 'customer-1',
+    name: 'Test Customer',
+    role: 'customer',
+    email: 'customer@example.test',
+  } }));
+  await page.route('**/api/bookings/booking-change-1', (route) => route.fulfill({ json: booking }));
+  await page.route('**/api/bookings/booking-change-1/reschedule', async (route) => {
+    reschedulePayload = route.request().postDataJSON();
+    booking = { ...booking, status: 'pending', worker_id: null, worker: null, date: reschedulePayload.scheduled_at };
+    await route.fulfill({ json: { booking, reschedule_fee_amount: 0, currency: 'INR' } });
+  });
+  await page.route('**/api/bookings/booking-change-1/customer-cancel', async (route) => {
+    cancelPayload = route.request().postDataJSON();
+    booking = { ...booking, status: 'cancelled' };
+    await route.fulfill({ json: { booking, cancellation_fee_amount: 0, currency: 'INR' } });
+  });
+  await page.goto('/booking/booking-change-1');
+  await expect(page.getByRole('heading', { name: 'Change or cancel booking' })).toBeVisible();
+  await expect(page.getByText('Rescheduling fee: ₹0')).toBeVisible();
+  await expect(page.getByText('Cancellation fee: ₹0')).toBeVisible();
+  const future = new Date(Date.now() + 3 * 86400000);
+  const localDate = new Date(future.getTime() - future.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  await page.getByLabel('New date and time').fill(localDate);
+  await page.getByLabel('Reason for rescheduling').fill('Need a later appointment');
+  await page.getByRole('button', { name: 'Confirm new time' }).click();
+  await expect(page.getByText('Booking rescheduled. Rescheduling fee: ₹0.')).toBeVisible();
+  expect(reschedulePayload.reason).toBe('Need a later appointment');
+  expect(new Date(reschedulePayload.scheduled_at).getTime()).toBeGreaterThan(Date.now());
+  await page.getByLabel('Reason for cancellation').fill('Plans changed');
+  await page.getByRole('button', { name: 'Confirm cancellation' }).click();
+  await expect(page.locator('.status-cancelled')).toBeVisible();
+  expect(cancelPayload).toEqual({ reason: 'Plans changed' });
+});
+
+test('customer can share booking summary with the current worker and arrival status', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('worker-connect.access-token', 'test-token');
+    window.__sharedBooking = null;
+    Object.defineProperty(navigator, 'share', { configurable: true, value: async (payload) => { window.__sharedBooking = payload; } });
+  });
+  await page.route('**/api/auth/me', (route) => route.fulfill({ json: {
+    id: 'customer-1',
+    name: 'Test Customer',
+    role: 'customer',
+    email: 'customer@example.test',
+  } }));
+  await page.route('**/api/bookings/booking-share-1', (route) => route.fulfill({ json: {
+    id: 'booking-share-1',
+    code: 'WC-SHARE-1',
+    customer_id: 'customer-1',
+    worker_id: 'worker-1',
+    worker: 'Ravi Kumar',
+    service_id: 1,
+    service: 'Deep Home Cleaning',
+    category: 'Housekeeping',
+    status: 'on_the_way',
+    date: '2027-01-15T10:30:00Z',
+    address: '42 Test Street, Coimbatore',
+    amount: 49,
+    events: [],
+    charges: [],
+  } }));
+  await page.goto('/booking/booking-share-1');
+  await page.getByRole('button', { name: 'Share booking' }).click();
+  const share = await page.evaluate(() => window.__sharedBooking);
+  expect(share.title).toBe('Daily Utility booking');
+  expect(share.text).toContain('WC-SHARE-1');
+  expect(share.text).toContain('Ravi Kumar');
+  expect(share.text.toLowerCase()).toContain('on the way');
+  expect(share.text).toContain('42 Test Street, Coimbatore');
+});
+
+test('worker earnings CSV includes only paid completed work for the selected period', async ({ page }) => {
+  const date = new Date().toISOString();
+  await page.addInitScript(() => localStorage.setItem('worker-connect.access-token', 'test-token'));
+  await page.route('**/api/auth/me', (route) => route.fulfill({ json: {
+    id: 'worker-1',
+    name: 'Test Worker',
+    role: 'worker',
+    email: 'worker@example.test',
+  } }));
+  await page.route('**/api/worker/dashboard', (route) => route.fulfill({ json: {
+    is_available: true,
+    verification_status: 'Approved',
+    earnings_completed: 125,
+    average_rating: 5,
+    review_count: 1,
+    jobs: [
+      { id: 'paid-job', code: 'WC-PAID-1', service: 'Pipe repair', status: 'completed', payment_status: 'paid', date, amount: 125 },
+      { id: 'unpaid-job', code: 'WC-UNPAID-1', service: 'Cleaning', status: 'completed', payment_status: 'unpaid', date, amount: 200 },
+    ],
+  } }));
+  await page.goto('/');
+  const report = page.locator('.worker-earnings-report');
+  await expect(report).toContainText('₹125');
+  await expect(report).toContainText('1 paid jobs');
+  const downloadPromise = page.waitForEvent('download');
+  await report.getByRole('button', { name: 'Download CSV' }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toContain('week-earnings');
+  await report.getByRole('button', { name: 'This month' }).click();
+  await expect(report.getByRole('button', { name: 'This month' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('back button returns from a directly opened service to the catalogue', async ({ page }) => {
+  await page.goto('/service/1');
+  await page.getByRole('button', { name: 'Go back' }).click();
+  await expect(page).toHaveURL(/\/services$/);
+  await expect(page.getByRole('heading', { name: 'All services' })).toBeVisible();
+});
+
+test('AI service search ranks matching catalogue services', async ({ page }) => {
+  await page.route('**/api/ai/search', async (route) => route.fulfill({ json: {
+    results: [{ id: 2, name: 'Pipe & Faucet Fix', category: 'Plumbing', description: 'Leak checks and faucet repairs.', base_price: 39, rating: 4.8, review_count: 186 }],
+    summary: 'A plumber can check the leaking kitchen tap.', ai_used: true,
+  } }));
+  await page.goto('/services');
+  await page.getByLabel('Search all services').fill('fix leaking kitchen tap');
+  await page.getByRole('button', { name: 'Search with AI' }).click();
+  await expect(page.getByText('A plumber can check the leaking kitchen tap.')).toBeVisible();
+  await expect(page.getByRole('button', { name: /Pipe & Faucet Fix/ })).toBeVisible();
+});
+
+test('settings language selection applies Tamil and persists across reloads', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('worker-connect.access-token', 'test-token'));
+  await page.route('**/api/auth/me', async (route) => route.fulfill({ json: {
+    id: 'customer-1',
+    name: 'Test Customer',
+    role: 'customer',
+    email: 'customer@example.test',
+  } }));
+  await page.goto('/settings');
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+  await page.locator('.segmented').nth(1).getByRole('button', { name: 'Tamil', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'அமைப்புகள்' })).toBeVisible();
+  await expect(page.getByText('தோற்றம்')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'அமைப்புகள்' })).toBeVisible();
+  await page.goto('/services');
+  await expect(page.getByRole('heading', { name: 'அனைத்து சேவைகளும்' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'உள்ளூர் சேவை வழங்குநர் மாதிரிகள்' })).toBeVisible();
+  await expect(page.getByLabel('மாதிரி வழங்குநர்களைத் தேடுங்கள்')).toBeVisible();
+});
+
+test('support assistant passes the selected language to its API', async ({ page }) => {
+  let chatPayload;
+  await page.addInitScript(() => localStorage.setItem('worker-connect.access-token', 'test-token'));
+  await page.route('**/api/auth/me', async (route) => route.fulfill({ json: {
+    id: 'customer-1',
+    name: 'Test Customer',
+    role: 'customer',
+    email: 'customer@example.test',
+  } }));
+  await page.route('**/api/ai/chat', async (route) => {
+    chatPayload = route.request().postDataJSON();
+    await route.fulfill({ json: { reply: 'உதவி பதில்', ai_used: true } });
+  });
+  await page.goto('/settings');
+  await page.locator('.segmented').nth(1).getByRole('button', { name: 'Tamil', exact: true }).click();
+  await page.locator('.support-fab').click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByLabel('எதையும் கேளுங்கள்').fill('முன்பதிவுக்கு உதவி');
+  await page.getByRole('button', { name: 'செய்தியை அனுப்பு' }).click();
+  await expect(page.getByText('உதவி பதில்')).toBeVisible();
+  expect(chatPayload).toMatchObject({ language: 'ta', message: 'முன்பதிவுக்கு உதவி' });
+});
+
+test('booking sheet submits a scheduled request and confirms it', async ({ page }) => {
+  await page.route('**/api/bookings', async (route) => route.request().method() === 'POST'
+    ? route.fulfill({ status: 201, json: { id: 'booking-1', status: 'pending' } })
+    : route.fulfill({ json: [] }));
+  await page.goto('/service/1');
+  await page.getByRole('button', { name: /Book this service/ }).click();
+  await page.getByLabel('Preferred date and time').fill('2027-01-15T10:30');
+  await page.getByLabel('Service address').fill('42 Test Street, Chennai');
+  await page.getByLabel('Service address').press('Enter');
+  await expect(page.getByText('Your scheduled service request is on its way.')).toBeVisible();
+  await expect(page).toHaveURL(/\/bookings$/);
+  await expect(page.getByRole('heading', { name: 'My bookings' })).toBeVisible();
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+});
+
+test('instant booking submits manually entered location without a scheduled time', async ({ page }) => {
+  let bookingPayload;
+  await page.route('**/api/bookings', async (route) => {
+    if (route.request().method() === 'POST') {
+      bookingPayload = route.request().postDataJSON();
+      await route.fulfill({ status: 201, json: { id: 'booking-instant', status: 'pending' } });
+    } else await route.fulfill({ json: [] });
+  });
+  await page.goto('/service/1');
+  await page.getByRole('button', { name: /Book this service/ }).click();
+  await page.getByRole('button', { name: /Book now/ }).click();
+  await page.getByLabel('Service address (required)').fill('42 Test Street, Coimbatore');
+  await page.getByLabel('Latitude (optional)').fill('11.0168');
+  await page.getByLabel('Longitude (optional)').fill('76.9558');
+  await page.getByRole('button', { name: 'Request instant service' }).click();
+  await expect(page.getByText('Your instant service request is on its way.')).toBeVisible();
+  expect(bookingPayload).toMatchObject({
+    booking_type: 'instant',
+    address: '42 Test Street, Coimbatore',
+    latitude: 11.0168,
+    longitude: 76.9558,
+  });
+  expect(bookingPayload).not.toHaveProperty('scheduled_at');
+});
+
+test('registration gathers details before account type', async ({ page }) => {
+  await page.goto('/register');
+  await expect(page.getByRole('heading', { name: 'Your details first.' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /I need home services/ })).toHaveCount(0);
+  await page.getByLabel('Full name').fill('Test Person');
+  await page.getByLabel('Email address').fill('person@example.test');
+  await page.getByLabel('Mobile number').fill('+919876543210');
+  await page.getByLabel('Create password').fill('SamplePass123!');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('heading', { name: 'How will you use Daily Utility?' })).toBeVisible();
+  await page.getByRole('button', { name: /I’m a professional/ }).click();
+  await expect(page.getByRole('button', { name: /Send verification code/ })).toBeEnabled();
+});
+
+test('development worker login pre-fills the seeded account and enters the worker workspace', async ({ page }, testInfo) => {
+  let loginPayload;
+  await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: true } }));
+  await page.route('**/api/auth/login', async (route) => {
+    loginPayload = route.request().postDataJSON();
+    await route.fulfill({ json: { access_token: 'playwright-demo-token', user: { id: 'worker-1', name: 'Kumar Raj', email: 'worker.test@workerconnect.local', role: 'worker' } } });
+  });
+  await page.goto('/login');
+  await page.getByRole('button', { name: 'Worker', exact: true }).click();
+  await expect(page.getByLabel('Email address')).toHaveValue('worker.test@workerconnect.local');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Good morning, Kumar' })).toBeVisible();
+  expect(loginPayload).toMatchObject({ role: 'worker', email_or_id: 'worker.test@workerconnect.local' });
+  const jobsLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: 'Requests' })
+    : page.locator('.sidebar').getByRole('link', { name: 'Requests' });
+  await expect(jobsLink).toBeVisible();
+});
+
+test('agency signs in on the dedicated admin URL and can sign out', async ({ page }) => {
+  let loginPayload;
+  await page.route('**/api/auth/admin/login', async (route) => {
+    loginPayload = route.request().postDataJSON();
+    await route.fulfill({ json: { access_token: 'agency-demo-token', user: { id: 'agency-1', name: 'Agency Admin', email: 'admin@workerconnect.local', role: 'agency' } } });
+  });
+  await page.goto('/login');
+  await expect(page.getByRole('link', { name: 'Administrator sign in' })).toHaveCount(0);
+  await page.goto('/admin/login');
+  await page.getByLabel('Administrator email').fill('admin@workerconnect.local');
+  await page.getByLabel('Password').fill('ChangeMe123!');
+  await page.getByRole('button', { name: 'Sign in to admin' }).click();
+  expect(loginPayload).toMatchObject({ email_or_id: 'admin@workerconnect.local', password: 'ChangeMe123!' });
+  await expect(page.getByRole('heading', { name: 'Your service network' })).toBeVisible();
+  await page.getByRole('button', { name: 'Open profile' }).click();
+  await expect(page.getByRole('heading', { name: 'My profile' })).toBeVisible();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/login$/);
+});
+
+test('administrator authenticates through its dedicated endpoint', async ({ page }) => {
+  let loginPayload;
+  await page.route('**/api/auth/admin/login', async (route) => {
+    loginPayload = route.request().postDataJSON();
+    await route.fulfill({
+      json: {
+        access_token: 'agency-admin-token',
+        user: { id: 'agency-1', name: 'Agency Admin', email: 'admin@workerconnect.local', role: 'agency' },
+      },
+    });
+  });
+  await page.goto('/admin/login');
+  await expect(page.getByRole('heading', { name: 'Administrator sign in' })).toBeVisible();
+  await page.getByLabel('Administrator email').fill('admin@workerconnect.local');
+  await page.getByLabel('Password').fill('ChangeMe123!');
+  await page.getByRole('button', { name: 'Sign in to admin' }).click();
+  await expect(page.getByRole('heading', { name: 'Your service network' })).toBeVisible();
+  expect(loginPayload).toMatchObject({ email_or_id: 'admin@workerconnect.local', password: 'ChangeMe123!' });
+  expect(loginPayload).not.toHaveProperty('role');
+});
+
+test('dark theme persists and reduced motion remains enabled', async ({ page }, testInfo) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const servicesLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: /Services/ })
+    : page.locator('.sidebar').getByRole('link', { name: 'Services' });
+  await servicesLink.click();
+  await expect(page.getByRole('heading', { name: 'All services' })).toBeVisible();
+  const title = page.locator('.page-title').filter({ has: page.getByRole('heading', { name: 'All services' }) });
+  await expect(title).toHaveClass(/motion-visible/);
+  await expect(title).toHaveCSS('opacity', '1');
+  await expect(title).toHaveCSS('transform', 'none');
+});
+
+test('support assistant responds, plays speech, and handles unsupported voice input', async ({ page }) => {
+  await page.route('**/api/ai/chat', (route) => route.fulfill({ json: {
+    reply: 'Opening your bookings.',
+    navigation: { page: 'bookings' },
+    workflow: 'worker_connect_support',
+    ai_used: true,
+  } }));
+  await page.goto('/');
+  await page.locator('.support-fab').click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'How may I assist you today?' })).toBeVisible();
+  await page.getByRole('button', { name: 'Start voice input' }).click();
+  await page.getByRole('textbox', { name: 'Ask anything' }).fill('Where are my bookings?');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page).toHaveURL(/\/bookings$/);
+  await expect(page.getByRole('heading', { name: 'My bookings' })).toBeVisible();
+});
+
+test('notification center loads account events and updates unread state', async ({ page }) => {
+  let items = [
+    { id: 'notice-1', title: 'Booking accepted', message: 'Your worker accepted the booking.', kind: 'booking', booking_id: 'booking-1', read: false, created_at: new Date().toISOString() },
+    { id: 'notice-2', title: 'Invoice ready', message: 'Your final invoice is available.', kind: 'invoice', booking_id: 'booking-1', read: false, created_at: new Date().toISOString() },
+  ];
+  await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
+  await page.route('**/api/auth/login', (route) => route.fulfill({ json: { access_token: 'customer-demo-token', user: { id: 'customer-1', name: 'Test Customer', email: 'customer@example.test', role: 'customer' } } }));
+  await page.route('**/api/notifications**', async (route) => {
+    const method = route.request().method();
+    const url = route.request().url();
+    if (method === 'GET') return route.fulfill({ json: items });
+    if (url.endsWith('/read-all')) {
+      items = items.map((item) => ({ ...item, read: true }));
+      return route.fulfill({ json: { updated: items.length } });
+    }
+    const id = url.split('/').slice(-2, -1)[0];
+    items = items.map((item) => item.id === id ? { ...item, read: true } : item);
+    return route.fulfill({ json: { id, read: true } });
+  });
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('customer@example.test');
+  await page.getByLabel('Password').fill('CustomerPass123!');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Open notifications, 2 unread' })).toBeVisible();
+  await page.getByRole('button', { name: 'Open notifications, 2 unread' }).click();
+  await expect(page).toHaveURL(/\/notifications$/);
+  await expect(page.getByText('Booking accepted')).toBeVisible();
+  await page.getByRole('button', { name: 'Mark read' }).first().click();
+  await expect(page.getByRole('button', { name: 'Open notifications, 1 unread' })).toBeVisible();
+  await page.getByRole('button', { name: 'Mark all as read' }).click();
+  await expect(page.getByRole('button', { name: /Open notifications/ })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Mark all as read' })).toBeDisabled();
+});
+
+test('customers can edit their profile and manage manual and GPS-pinned addresses', async ({ page }, testInfo) => {
+  await page.context().grantPermissions(['geolocation']);
+  await page.context().setGeolocation({ latitude: 11.0168, longitude: 76.9558 });
+  let user = { id: 'customer-1', name: 'Test Customer', email: 'customer@example.test', mobile: '+919876543210', role: 'customer' };
+  let addresses = [];
+  await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
+  await page.route('**/api/auth/login', (route) => route.fulfill({ json: { access_token: 'customer-demo-token', user } }));
+  await page.route('**/api/profile', async (route) => {
+    user = { ...user, ...route.request().postDataJSON() };
+    await route.fulfill({ json: user });
+  });
+  await page.route('**/api/addresses**', async (route) => {
+    const method = route.request().method();
+    if (method === 'GET') return route.fulfill({ json: addresses });
+    if (method === 'POST') {
+      addresses.push({ id: `address-${addresses.length + 1}`, ...route.request().postDataJSON() });
+      return route.fulfill({ status: 201, json: addresses[addresses.length - 1] });
+    }
+    if (method === 'PATCH') {
+      const id = route.request().url().split('/').pop();
+      addresses = addresses.map((address) => address.id === id ? { ...address, ...route.request().postDataJSON() } : address);
+      return route.fulfill({ json: addresses.find((address) => address.id === id) });
+    }
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('customer@example.test');
+  await page.getByLabel('Password').fill('CustomerPass123!');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Open profile' }).click();
+  await page.getByRole('button', { name: 'Edit profile' }).click();
+  await page.getByLabel('Full name').fill('Priya Customer');
+  await page.getByRole('button', { name: 'Save profile' }).click();
+  await expect(page.getByRole('heading', { name: 'Priya Customer' })).toBeVisible();
+  await page.getByRole('link', { name: 'Edit location (manual / GPS)' }).click();
+  await expect(page.getByRole('heading', { name: 'Saved addresses — manual or GPS' })).toBeVisible();
+  await page.getByLabel('Address label').fill('Home');
+  await page.getByLabel('Street address and area').fill('42 Sample Street, Coimbatore');
+  await page.getByRole('button', { name: 'Save address' }).click();
+  await expect(page.getByText('42 Sample Street, Coimbatore')).toBeVisible();
+  await page.getByRole('button', { name: 'Use current GPS location' }).click();
+  await expect(page.getByLabel('Latitude (optional)')).toHaveValue('11.0168000');
+  await expect(page.getByLabel('Longitude (optional)')).toHaveValue('76.9558000');
+  await page.getByLabel('Address label').fill('Work');
+  await page.getByLabel('Street address and area').fill('1 Market Road, Coimbatore');
+  await page.getByRole('button', { name: 'Save address' }).click();
+  await expect(page.getByText(/GPS pin · 11\.01680, 76\.95580/)).toBeVisible();
+  const servicesLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: /Services/ })
+    : page.locator('.sidebar').getByRole('link', { name: 'Services' });
+  await servicesLink.click();
+  await page.getByRole('button', { name: /Pipe & Faucet Fix/ }).click();
+  await page.getByRole('button', { name: /Book this service/ }).click();
+  await page.getByLabel('Choose a saved address').selectOption({ label: 'Work · 1 Market Road, Coimbatore' });
+  await expect(page.getByLabel('Service address')).toHaveValue('1 Market Road, Coimbatore');
+});
+
+test('workers can edit service area and save a private manual or GPS profile pin', async ({ page }) => {
+  await page.context().grantPermissions(['geolocation']);
+  await page.context().setGeolocation({ latitude: 11.0168, longitude: 76.9558 });
+  let user = {
+    id: 'worker-1',
+    name: 'Test Worker',
+    email: 'worker@example.test',
+    mobile: '+919876543211',
+    role: 'worker',
+    worker_profile: { category: 'Plumbing', categories: ['Plumbing'], location: 'North Coimbatore', skills: 'Plumbing', availability: 'Available', daily_pay: 1200 },
+  };
+  let pin = { latitude: null, longitude: null };
+  await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
+  await page.route('**/api/auth/login', (route) => route.fulfill({ json: { access_token: 'worker-demo-token', user } }));
+  await page.route('**/api/profile/worker-location', async (route) => {
+    const method = route.request().method();
+    if (method === 'GET') return route.fulfill({ json: pin });
+    if (method === 'PUT') {
+      pin = route.request().postDataJSON();
+      return route.fulfill({ json: pin });
+    }
+    pin = { latitude: null, longitude: null };
+    return route.fulfill({ status: 204 });
+  });
+  await page.route('**/api/profile', async (route) => {
+    user = { ...user, ...route.request().postDataJSON(), worker_profile: { ...user.worker_profile, ...route.request().postDataJSON() } };
+    await route.fulfill({ json: user });
+  });
+  await page.route('**/api/worker/documents', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/worker/dashboard', (route) => route.fulfill({ json: { jobs: [], is_available: false, verification_status: 'Approved', earnings_completed: 0 } }));
+
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('worker@example.test');
+  await page.getByLabel('Password').fill('WorkerPass123!');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: /Open profile/ }).click();
+  await page.getByRole('button', { name: 'Edit profile' }).click();
+  await page.getByLabel('Service area').fill('South Coimbatore');
+  await page.getByRole('button', { name: 'Save profile' }).click();
+  await page.getByRole('button', { name: 'Edit profile' }).click();
+  await expect(page.getByLabel('Service area')).toHaveValue('South Coimbatore');
+  await page.getByRole('button', { name: 'Use current GPS location' }).click();
+  await expect(page.getByLabel('Worker latitude')).toHaveValue('11.0168');
+  await expect(page.getByLabel('Worker longitude')).toHaveValue('76.9558');
+  await page.getByRole('button', { name: 'Save GPS pin' }).click();
+  await expect(page.getByRole('link', { name: 'View your pin on map' })).toHaveAttribute('href', /mlat=11\.0168&mlon=76\.9558/);
+  await page.getByLabel('Worker latitude').fill('11.02');
+  await page.getByLabel('Worker longitude').fill('76.96');
+  await page.getByRole('button', { name: 'Save GPS pin' }).click();
+  await expect(page.getByRole('link', { name: 'View your pin on map' })).toHaveAttribute('href', /mlat=11\.02&mlon=76\.96/);
+  await page.getByLabel('Worker latitude').fill('');
+  await page.getByLabel('Worker longitude').fill('');
+  await page.getByRole('button', { name: 'Remove GPS pin' }).click();
+  await expect(page.getByRole('link', { name: 'View your pin on map' })).toHaveCount(0);
+});
+
+test('workers can toggle availability, accept a request, and cancel before travel', async ({ page }) => {
+  let bookingStatus = 'pending';
+  let available = false;
+  const booking = {
+    id: 'booking-worker-1',
+    code: 'WC-TEST-1',
+    customer_id: 'customer-1',
+    service: 'Pipe & Faucet Fix',
+    status: bookingStatus,
+    date: '2027-01-15T10:30:00Z',
+    address: '42 Test Street, Coimbatore',
+    amount: 399,
+    booking_type: 'scheduled',
+  };
+  await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
+  await page.route('**/api/auth/login', (route) => route.fulfill({
+    json: { access_token: 'worker-demo-token', user: { id: 'worker-1', name: 'Test Worker', role: 'worker' } },
+  }));
+  await page.route('**/api/worker/dashboard', (route) => route.fulfill({
+    json: {
+      jobs: bookingStatus && (available || bookingStatus !== 'pending') ? [{ ...booking, status: bookingStatus }] : [],
+      is_available: available,
+      verification_status: 'Approved',
+      earnings_completed: 0,
+    },
+  }));
+  await page.route('**/api/worker/availability', async (route) => {
+    available = route.request().postDataJSON().is_available;
+    await route.fulfill({ json: { is_available: available } });
+  });
+  await page.route('**/api/bookings/booking-worker-1/accept', async (route) => {
+    bookingStatus = 'accepted';
+    await route.fulfill({ json: { ...booking, status: bookingStatus } });
+  });
+  await page.route('**/api/bookings/booking-worker-1/cancel', async (route) => {
+    bookingStatus = '';
+    await route.fulfill({ json: { ...booking, status: 'pending' } });
+  });
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('worker@example.test');
+  await page.getByLabel('Password').fill('WorkerPass123!');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('checkbox', { name: 'Offline' })).toBeEnabled();
+  await expect(page.getByRole('heading', { name: 'No current requests' })).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Offline' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Online' })).toBeChecked();
+  await expect(page.getByRole('button', { name: 'Accept request' })).toBeVisible();
+  await page.getByRole('button', { name: 'Accept request' }).click();
+  await expect(page.getByRole('button', { name: 'Cancel booking' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel booking' }).click();
+  await expect(page.getByRole('heading', { name: 'No current requests' })).toBeVisible();
+});
+
+test('services can be filtered by manual area and GPS coordinates', async ({ page }) => {
+  await page.context().grantPermissions(['geolocation']);
+  await page.context().setGeolocation({ latitude: 11.0168, longitude: 76.9558 });
+  const serviceQueries = [];
+  await page.route('**/api/services?*', async (route) => {
+    const url = new URL(route.request().url());
+    serviceQueries.push(url.searchParams);
+    await route.fulfill({ json: [{ id: 2, name: 'Pipe & Faucet Fix', category: 'Plumbing', worker_category: 'Plumbing', description: 'Leak checks and faucet repairs.', base_price: 39 }] });
+  });
+  await page.goto('/services');
+  await page.getByRole('textbox', { name: 'Filter services by location' }).fill('South Coimbatore');
+  await page.getByRole('button', { name: 'Filter by area' }).click();
+  await expect(page.getByRole('button', { name: /Pipe & Faucet Fix/ })).toBeVisible();
+  await expect.poll(() => serviceQueries.length).toBeGreaterThan(0);
+  expect(serviceQueries[0].get('location')).toBe('South Coimbatore');
+  await page.getByRole('button', { name: 'Use GPS location' }).click();
+  await expect.poll(() => serviceQueries.length).toBeGreaterThan(1);
+  const gpsQuery = serviceQueries[serviceQueries.length - 1];
+  expect(gpsQuery.get('latitude')).toBe('11.0168');
+  expect(gpsQuery.get('longitude')).toBe('76.9558');
+});
+
+test('home remains usable on a throttled 3G connection', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-chromium', 'The throttled-network check runs once per suite.');
+  test.setTimeout(45_000);
+  const session = await page.context().newCDPSession(page);
+  await session.send('Network.enable');
+  await session.send('Network.emulateNetworkConditions', {
+    offline: false,
+    latency: 400,
+    downloadThroughput: 400 * 1024 / 8,
+    uploadThroughput: 100 * 1024 / 8,
+    connectionType: 'cellular3g',
+  });
+  await page.goto('/', { waitUntil: 'domcontentloaded', timeout: 40_000 });
+  await expect(page.getByRole('heading', { name: /Good morning/ })).toBeVisible({ timeout: 25_000 });
+  await expect(page.getByRole('button', { name: /Explore services/ })).toBeVisible();
+  await session.detach();
+});
+
+test('agency can manage services and the management screen passes accessibility checks', async ({ page }) => {
+  let managedService = {
+    id: 1,
+    name: 'Plumbing',
+    category: 'Repairs',
+    worker_category: 'Plumbing',
+    description: 'Leaks and fixture repairs.',
+    base_price: 299,
+    duration: '1 hour',
+    active: true,
+  };
+  await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
+  await page.route('**/api/auth/admin/login', (route) => route.fulfill({ json: { access_token: 'agency-demo-token', user: { id: 'agency-1', name: 'Agency Admin', email: 'admin@workerconnect.local', role: 'agency' } } }));
+  await page.route('**/api/agency/services**', async (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: [managedService] });
+    if (route.request().method() === 'PATCH') {
+      managedService = { ...managedService, ...route.request().postDataJSON() };
+      return route.fulfill({ json: managedService });
+    }
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto('/');
+  const homepageAccessibility = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze();
+  expect(homepageAccessibility.violations).toEqual([]);
+  await page.goto('/admin/login');
+  await page.getByLabel('Administrator email').fill('admin@workerconnect.local');
+  await page.getByLabel('Password').fill('ChangeMe123!');
+  await page.getByRole('button', { name: 'Sign in to admin' }).click();
+  await page.goto('/admin/services');
+  await expect(page.getByRole('heading', { name: 'Service management' })).toBeVisible();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByLabel('Service name').fill('Emergency plumbing');
+  await page.getByRole('checkbox', { name: /Offer this service for free/ }).check();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByRole('heading', { name: 'Emergency plumbing' })).toBeVisible();
+  await expect(page.getByText('Repairs · Plumbing · Free')).toBeVisible();
+  await expect(page.locator('[data-sonner-toast]')).toHaveCSS('opacity', '1');
+
+  const accessibility = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze();
+  expect(accessibility.violations).toEqual([]);
+});
+
+test('agency can deactivate an account with an audited reason', async ({ page }, testInfo) => {
+  let users = [
+    { id: 'agency-1', name: 'Agency Admin', email: 'admin@workerconnect.local', mobile: '+919999999999', role: 'agency', created_at: new Date().toISOString(), is_active: true, is_verified: true },
+    { id: 'customer-1', name: 'Test Customer', email: 'customer@example.test', mobile: '+919876543210', role: 'customer', created_at: new Date().toISOString(), is_active: true, is_verified: true },
+  ];
+  let logs = [];
+  await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
+  await page.route('**/api/auth/admin/login', (route) => route.fulfill({ json: { access_token: 'agency-demo-token', user: users[0] } }));
+  await page.route('**/api/agency/users**', async (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: users });
+    const userId = route.request().url().split('/').slice(-2, -1)[0];
+    const body = route.request().postDataJSON();
+    users = users.map((item) => item.id === userId ? { ...item, is_active: body.is_active } : item);
+    logs = [{ id: 'audit-1', action: body.is_active ? 'account_activated' : 'account_deactivated', reason: body.reason, created_at: new Date().toISOString(), admin: 'Agency Admin', target: 'Test Customer' }, ...logs];
+    return route.fulfill({ json: { id: userId, is_active: body.is_active } });
+  });
+  await page.route('**/api/agency/audit-logs', (route) => route.fulfill({ json: logs }));
+  await page.goto('/admin/login');
+  await page.getByLabel('Administrator email').fill('admin@workerconnect.local');
+  await page.getByLabel('Password').fill('ChangeMe123!');
+  await page.getByRole('button', { name: 'Sign in to admin' }).click();
+  const usersLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: 'Users' })
+    : page.locator('.sidebar').getByRole('link', { name: 'Users' });
+  await usersLink.click();
+  await expect(page.getByRole('heading', { name: 'Account management' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Deactivate' }).first()).toBeDisabled();
+  await page.getByRole('button', { name: 'Deactivate' }).nth(1).click();
+  await page.getByLabel('Reason for deactivation').fill('Duplicate test account');
+  await page.getByRole('button', { name: 'Confirm status change' }).click();
+  await expect(page.getByRole('button', { name: 'Reactivate' })).toBeVisible();
+  await expect(page.getByText("Test Customer's account deactivated.")).toBeVisible();
+  await expect(page.getByText(/Duplicate test account/)).toBeVisible();
+});
+
+test('workers can upload and remove private verification documents', async ({ page }) => {
+  let documents = [];
+  await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
+  await page.route('**/api/auth/login', (route) => route.fulfill({ json: { access_token: 'worker-demo-token', user: { id: 'worker-1', name: 'Test Worker', email: 'worker@example.test', role: 'worker' } } }));
+  await page.route('**/api/worker/documents', (route) => route.fulfill({ json: documents }));
+  await page.route('**/api/worker/document', async (route) => {
+    documents = [{ id: 'document-1', filename: 'identity.pdf', content_type: 'application/pdf', created_at: new Date().toISOString() }];
+    await route.fulfill({ status: 201, json: documents[0] });
+  });
+  await page.route('**/api/worker/documents/document-1', async (route) => {
+    documents = [];
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('worker@example.test');
+  await page.getByLabel('Password').fill('WorkerPass123!');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: /Open profile/ }).click();
+  await expect(page.getByRole('heading', { name: 'Verification documents' })).toBeVisible();
+  await page.getByLabel('Upload identity document').setInputFiles({ name: 'identity.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 test document') });
+  await expect(page.getByText('identity.pdf')).toBeVisible();
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await expect(page.getByText('identity.pdf')).toHaveCount(0);
+});
+
+test('booking detail displays the assigned worker location using OpenStreetMap', async ({ page }, testInfo) => {
+  const booking = {
+    id: 'booking-1',
+    code: 'WC-TEST-1',
+    customer_id: 'customer-1',
+    worker_id: 'worker-1',
+    worker: 'Ravi Kumar',
+    worker_verification_status: 'Approved',
+    service: 'Pipe & Faucet Fix',
+    category: 'Plumbing',
+    status: 'in_progress',
+    date: '2027-01-15T10:30:00Z',
+    address: '42 Test Street, Coimbatore',
+    instructions: 'Use the side entrance and call on arrival.',
+    amount: 399,
+    location: { latitude: 11.0168, longitude: 76.9558, updated_at: new Date().toISOString() },
+    events: [{ event_type: 'status_changed', to_status: 'in_progress', created_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() }],
+  };
+  await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
+  await page.route('**/api/auth/login', (route) => route.fulfill({ json: { access_token: 'customer-demo-token', user: { id: 'customer-1', name: 'Test Customer', email: 'customer@example.test', role: 'customer' } } }));
+  await page.route('**/api/bookings', (route) => route.fulfill({ json: [booking] }));
+  await page.route('**/api/bookings/booking-1', (route) => route.fulfill({ json: booking }));
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('customer@example.test');
+  await page.getByLabel('Password').fill('CustomerPass123!');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  const bookingsLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: 'Bookings' })
+    : page.locator('.sidebar').getByRole('link', { name: 'Bookings' });
+  await bookingsLink.click();
+  await page.locator('.booking-card').click();
+  await expect(page.getByRole('heading', { name: 'Pipe & Faucet Fix' })).toBeVisible();
+  await expect(page.getByText('Verified', { exact: true })).toBeVisible();
+  await expect(page.getByText('Use the side entrance and call on arrival.')).toBeVisible();
+  await expect(page.getByText(/Elapsed:/)).toBeVisible();
+  await expect(page.getByTitle(/OpenStreetMap showing the professional's shared location/)).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open map in a new tab' })).toHaveAttribute('href', /openstreetmap\.org/);
+});
+
+test('invoice checkout waits for server-confirmed payment status', async ({ page }, testInfo) => {
+  const booking = {
+    id: 'booking-1',
+    code: 'WC-TEST-1',
+    customer_id: 'customer-1',
+    worker_id: 'worker-1',
+    worker: 'Ravi Kumar',
+    service: 'Pipe & Faucet Fix',
+    category: 'Plumbing',
+    status: 'completed',
+    date: '2027-01-15T10:30:00Z',
+    address: '42 Test Street, Coimbatore',
+    amount: 399,
+    events: [],
+    location: null,
+  };
+  await page.addInitScript(() => {
+    window.Razorpay = class {
+      constructor(options) { this.options = options; }
+      open() {
+        this.options.handler({
+          razorpay_order_id: 'order-test-1',
+          razorpay_payment_id: 'payment-test-1',
+          razorpay_signature: 'signed-test-response',
+        });
+      }
+    };
+  });
+  await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
+  await page.route('**/api/auth/login', (route) => route.fulfill({ json: { access_token: 'customer-demo-token', user: { id: 'customer-1', name: 'Test Customer', email: 'customer@example.test', mobile: '+919876543210', role: 'customer' } } }));
+  await page.route('**/api/bookings', (route) => route.fulfill({ json: [booking] }));
+  await page.route('**/api/bookings/booking-1', (route) => route.fulfill({ json: booking }));
+  await page.route('**/api/invoices/booking-1', (route) => route.fulfill({ json: { invoice_number: 'INV-TEST-1', base_amount: 399, approved_addons: [], platform_fee_amount: 0, total_amount: 399, payment_status: 'unpaid' } }));
+  await page.route('**/api/payments/orders/booking-1', (route) => route.fulfill({ json: {
+    key_id: 'rzp_test_public',
+    order_id: 'order-test-1',
+    amount: 39900,
+    currency: 'INR',
+    invoice_number: 'INV-TEST-1',
+    prefill: { name: 'Test Customer', email: 'customer@example.test', contact: '+919876543210' },
+  } }));
+  await page.route('**/api/payments/verify', (route) => route.fulfill({ json: { status: 'created' } }));
+  await page.route('**/api/payments/booking-1', (route) => route.fulfill({ json: { status: 'paid', payment_status: 'paid', currency: 'INR' } }));
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('customer@example.test');
+  await page.getByLabel('Password').fill('CustomerPass123!');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  const bookingsLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: 'Bookings' })
+    : page.locator('.sidebar').getByRole('link', { name: 'Bookings' });
+  await bookingsLink.click();
+  await page.locator('.booking-card').click();
+  await expect(page.getByText('Platform fee')).toBeVisible();
+  await expect(page.getByText('₹0')).toBeVisible();
+  await page.getByRole('button', { name: /Pay .* securely/ }).click();
+  await expect(page.locator('.status-paid')).toBeVisible();
+});
+
+test('customer can choose cash and confirms payment only after paying the worker', async ({ page }, testInfo) => {
+  const booking = {
+    id: 'booking-cash-1',
+    code: 'WC-CASH-1',
+    customer_id: 'customer-1',
+    worker_id: 'worker-1',
+    worker: 'Ravi Kumar',
+    service: 'Pipe & Faucet Fix',
+    category: 'Plumbing',
+    status: 'completed',
+    date: '2027-01-15T10:30:00Z',
+    address: '42 Test Street, Coimbatore',
+    amount: 399,
+    events: [],
+    location: null,
+  };
+  await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
+  await page.route('**/api/auth/login', (route) => route.fulfill({ json: { access_token: 'customer-demo-token', user: { id: 'customer-1', name: 'Test Customer', email: 'customer@example.test', role: 'customer' } } }));
+  await page.route('**/api/bookings', (route) => route.fulfill({ json: [booking] }));
+  await page.route('**/api/bookings/booking-cash-1', (route) => route.fulfill({ json: booking }));
+  await page.route('**/api/invoices/booking-cash-1', (route) => route.fulfill({ json: { invoice_number: 'INV-CASH-1', total_amount: 399, payment_status: 'unpaid', payment_method: null } }));
+  await page.route('**/api/payments/booking-cash-1/cash/confirm', async (route) => {
+    expect(route.request().method()).toBe('POST');
+    await route.fulfill({ json: { payment_status: 'paid', payment_method: 'cash' } });
+  });
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('customer@example.test');
+  await page.getByLabel('Password').fill('CustomerPass123!');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  const bookingsLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: 'Bookings' })
+    : page.locator('.sidebar').getByRole('link', { name: 'Bookings' });
+  await bookingsLink.click();
+  await page.locator('.booking-card').click();
+  await page.getByRole('button', { name: 'Cash', exact: true }).click();
+  await expect(page.getByText('Confirm only after you have handed the cash to your professional.')).toBeVisible();
+  await page.getByRole('button', { name: 'I have paid cash' }).click();
+  await expect(page.locator('.status-paid')).toBeVisible();
+});
+
+test('agency submits a partial refund with an idempotency key', async ({ page }, testInfo) => {
+  const booking = {
+    id: 'booking-1',
+    code: 'WC-TEST-1',
+    customer_id: 'customer-1',
+    worker_id: 'worker-1',
+    worker: 'Ravi Kumar',
+    service: 'Pipe & Faucet Fix',
+    category: 'Plumbing',
+    status: 'completed',
+    date: '2027-01-15T10:30:00Z',
+    address: '42 Test Street, Coimbatore',
+    amount: 399,
+    events: [],
+    location: null,
+  };
+  let refunds = [];
+  let refundRequest;
+  await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
+  await page.route('**/api/auth/login', (route) => route.fulfill({ json: { access_token: 'agency-demo-token', user: { id: 'agency-1', name: 'Agency Admin', email: 'admin@example.test', role: 'agency' } } }));
+  await page.route('**/api/bookings', (route) => route.fulfill({ json: [booking] }));
+  await page.route('**/api/bookings/booking-1', (route) => route.fulfill({ json: booking }));
+  await page.route('**/api/invoices/booking-1', (route) => route.fulfill({ json: { invoice_number: 'INV-TEST-1', total_amount: 399, payment_status: 'paid' } }));
+  await page.route('**/api/payments/booking-1/refunds', async (route) => {
+    if (route.request().method() === 'POST') {
+      refundRequest = {
+        body: route.request().postDataJSON(),
+        idempotencyKey: route.request().headers()['idempotency-key'],
+      };
+      refunds = [{
+        id: 'refund-test-1',
+        amount_paise: 10000,
+        status: 'pending',
+        reason: 'Customer request',
+        created_at: new Date().toISOString(),
+      }];
+      await route.fulfill({ json: refunds[0] });
+      return;
+    }
+    await route.fulfill({ json: refunds });
+  });
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('admin@example.test');
+  await page.getByLabel('Password').fill('AgencyPass123!');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  const bookingsLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: 'Bookings' })
+    : page.locator('.sidebar').getByRole('link', { name: 'Bookings' });
+  await bookingsLink.click();
+  await page.locator('.booking-card').click();
+  await expect(page.getByRole('heading', { name: 'Manage refunds' })).toBeVisible();
+  await page.getByLabel('Refund amount in INR (leave blank to refund the remaining balance)').fill('100');
+  await page.getByLabel('Reason').fill('Customer request');
+  await page.getByRole('button', { name: 'Submit refund' }).click();
+  await expect(page.getByText('A refund is awaiting provider confirmation.')).toBeVisible();
+  expect(refundRequest.body.amount_paise).toBe(10000);
+  expect(refundRequest.idempotencyKey).toMatch(/^[a-z0-9-]{36}$/i);
+});
+
+test('workers explicitly start and stop live location sharing', async ({ page }, testInfo) => {
+  const booking = {
+    id: 'booking-1',
+    code: 'WC-TEST-1',
+    customer_id: 'customer-1',
+    worker_id: 'worker-1',
+    worker: 'Test Worker',
+    service: 'Pipe & Faucet Fix',
+    status: 'accepted',
+    date: '2027-01-15T10:30:00Z',
+    address: '42 Test Street, Coimbatore',
+    amount: 399,
+    events: [],
+    location: null,
+  };
+  let shared = 0;
+  await page.context().grantPermissions(['geolocation']);
+  await page.context().setGeolocation({ latitude: 11.0168, longitude: 76.9558 });
+  await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
+  await page.route('**/api/auth/login', (route) => route.fulfill({ json: { access_token: 'worker-demo-token', user: { id: 'worker-1', name: 'Test Worker', email: 'worker@example.test', role: 'worker' } } }));
+  await page.route('**/api/bookings', (route) => route.fulfill({ json: [booking] }));
+  await page.route('**/api/bookings/booking-1', (route) => route.fulfill({ json: booking }));
+  await page.route('**/api/bookings/booking-1/location', async (route) => {
+    shared += 1;
+    await route.fulfill({ json: { booking_id: 'booking-1', latitude: 11.0168, longitude: 76.9558 } });
+  });
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('worker@example.test');
+  await page.getByLabel('Password').fill('WorkerPass123!');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('heading', { name: /Good morning, Test/ })).toBeVisible();
+  const bookingsLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: 'History' })
+    : page.locator('.sidebar').getByRole('link', { name: 'History' });
+  await bookingsLink.click();
+  await page.locator('.booking-card').click();
+  await page.getByRole('button', { name: 'Start sharing my location' }).click();
+  await expect.poll(() => shared).toBeGreaterThan(0);
+  await expect(page.getByText(/Sharing live location · updated/)).toBeVisible();
+  await page.getByRole('button', { name: 'Stop sharing my location' }).click();
+  await expect(page.getByRole('button', { name: 'Start sharing my location' })).toBeVisible();
+  await expect(page.getByTitle(/OpenStreetMap showing the professional's shared location/)).toHaveCount(0);
+});

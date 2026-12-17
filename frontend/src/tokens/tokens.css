@@ -1,0 +1,35 @@
+:root {
+  --color-primary: #00A994;
+  --color-primary-deep: #006A61;
+  --color-primary-dark: #006A61;
+  --color-navy: #07334B;
+  --color-ink: #123D49;
+  --color-body: #546067;
+  --color-muted: #5D6E76;
+  --color-success: #167C5A;
+  --color-warning: #A65F00;
+  --color-danger: #BA1A20;
+  --color-surface: #FFFFFF;
+  --color-canvas: #F7FAFA;
+  --color-mint: #E4F8F4;
+  --color-mint-strong: #DDF3F0;
+  --color-border: #DCE8E8;
+  --color-border-soft: #EAF0F0;
+  --font-ui: "Instrument Sans", Inter, system-ui, sans-serif;
+  --font-display: Poppins, "Instrument Sans", sans-serif;
+  --font-brand: Alata, "Instrument Sans", sans-serif;
+  --radius-card: 1.125rem;
+  --radius-card-lg: 1.5rem;
+  --radius-input: 9999px;
+  --radius-pill: 9999px;
+  --shadow-card: 0 4px 18px rgb(7 51 75 / 0.06), 0 1px 3px rgb(7 51 75 / 0.04);
+  --shadow-raised: 0 14px 36px rgb(7 51 75 / 0.1), 0 4px 12px rgb(7 51 75 / 0.05);
+  --shadow-focus: 0 0 0 3px rgb(0 169 148 / 0.16);
+  --duration-micro: 120ms;
+  --duration-ui: 240ms;
+  --duration-section: 400ms;
+  --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}

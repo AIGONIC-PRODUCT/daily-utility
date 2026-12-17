@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var saved = JSON.parse(localStorage.getItem('worker-connect.theme') || '{}');
+        var theme = saved && saved.state && saved.state.theme;
+        var resolved = theme === 'dark' || theme === 'light' ? theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.dataset.theme = resolved;
+        document.querySelector('meta[name="color-scheme"]').content = theme === 'dark' || theme === 'light' ? theme : 'light dark';
+      } catch {}
+    </script>
+    <meta name="theme-color" content="#F7FAFA" />
+    <meta name="description" content="Daily Utility connects you with trusted home services and local professionals." />
+    <title>Daily Utility</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

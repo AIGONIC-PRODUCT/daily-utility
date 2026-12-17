@@ -1,0 +1,164 @@
+import re
+from typing import Any, Literal
+
+from langchain_core.messages import AIMessage
+
+from config.settings import settings
+from features.agent.context import AgentUserContext
+from features.agent.router import IntentSentimentResult
+from features.agent.schemas import AgentResponse, UICard
+from features.mcp_bridge import mcp_client
+
+
+def format_spoken_text(text: str) -> str:
+    """Convert display markdown text into concise, TTS-friendly speech."""
+    cleaned = re.sub(r"```.*?```", "", text, flags=re.S)
+    cleaned = re.sub(r"https?://\S+", "", cleaned)
+    cleaned = re.sub(r"[*_`#>]+", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if len(cleaned) <= 260:
+        return cleaned
+    sentences = re.split(r"(?<=[.!?])\s+", cleaned)
+    short = " ".join(sentences[:2]).strip()
+    return short[:260] if short else cleaned[:260]
+
+
+def extract_ai_text(messages: list[Any]) -> str:
+    for msg in reversed(messages):
+        if isinstance(msg, AIMessage) and msg.content:
+            if isinstance(msg.content, list):
+                parts = [
+                    str(part.get("text", ""))
+                    for part in msg.content
+                    if isinstance(part, dict) and part.get("text")
+                ]
+                if parts:
+                    return "\n".join(parts).strip()
+            return str(msg.content).strip()
+    return "How can I help you today?"
+
+
+def build_ui_card(tool_payload: Any, pending: dict[str, Any] | None) -> UICard | None:
+    if pending:
+        return UICard(
+            type="confirmation",
+            title="Confirm Action",
+            subtitle=pending["summary"],
+            items=[pending["arguments"]],
+            actions=["approve", "reject"],
+        )
+    if isinstance(tool_payload, dict) and "services" in tool_payload:
+        services = tool_payload.get("services") or []
+        return UICard(
+            type="services",
+            title="Matching Services",
+            items=services[:5],
+            actions=["select_service"],
+        )
+    if isinstance(tool_payload, list):
+        return UICard(
+            type="bookings_list",
+            title="Your Bookings",
+            items=tool_payload[:5],
+        )
+    if isinstance(tool_payload, dict) and tool_payload.get("code") and tool_payload.get("status"):
+        return UICard(
+            type="booking",
+            title=f"Booking {tool_payload.get('code')}",
+            subtitle=f"Status: {tool_payload.get('status')}",
+            items=[tool_payload],
+        )
+    return None
+
+
+async def build_degraded_response(
+    *,
+    ctx: AgentUserContext,
+    public_thread_id: str,
+    mode: Literal["text", "voice"],
+    intent_info: IntentSentimentResult,
+    user_bearer_token: str,
+    user_message: str,
+) -> AgentResponse:
+    """Provide useful MCP-backed data even when the Gemini model is unreachable."""
+    prefix = ""
+    if intent_info.sentiment == "urgent":
+        prefix = f"Hi {ctx.name}, I see this is urgent. "
+    elif intent_info.sentiment == "frustrated":
+        prefix = f"Hi {ctx.name}, I'm sorry for the trouble. "
+    else:
+        prefix = f"Hi {ctx.name}, "
+
+    # If MCP is reachable and user wants service search/booking or booking status, fetch real data!
+    if ctx.mcp_available and intent_info.intent in {"booking_create", "service_search"}:
+        try:
+            query = intent_info.detected_category or user_message[:80]
+            catalog = await mcp_client.call_tool(
+                "plan_booking_context",
+                {"query": query, "location": ctx.location_hint},
+                user_bearer_token,
+            )
+            services = (catalog or {}).get("services") or []
+            if services:
+                top = services[0]
+                reply = (
+                    f"{prefix}the AI model is temporarily unavailable, but I found "
+                    f"{top['name']} starting at INR {top['base_price']:.0f}. "
+                    "Please select a service card or try again shortly."
+                )
+                return AgentResponse(
+                    thread_id=public_thread_id,
+                    status="degraded",
+                    mode=mode,
+                    reply=reply,
+                    spoken_text=format_spoken_text(reply),
+                    ui_card=build_ui_card(catalog, None),
+                    model=settings.gemini_model,
+                    tools_used=["plan_booking_context"],
+                    intent=intent_info.intent,
+                    sentiment=intent_info.sentiment,
+                    fast_path_used=False,
+                )
+        except Exception:
+            pass
+
+    if ctx.mcp_available and intent_info.intent == "booking_status":
+        bookings = ctx.recent_bookings
+        reply = (
+            f"{prefix}the AI model is temporarily unavailable, "
+            f"and you currently have {len(bookings)} recent booking(s) listed below."
+        )
+        return AgentResponse(
+            thread_id=public_thread_id,
+            status="degraded",
+            mode=mode,
+            reply=reply,
+            spoken_text=format_spoken_text(reply),
+            ui_card=build_ui_card(bookings, None),
+            model=settings.gemini_model,
+            tools_used=["list_my_bookings"],
+            intent=intent_info.intent,
+            sentiment=intent_info.sentiment,
+            fast_path_used=False,
+        )
+
+    reply = (
+        f"{prefix}the AI model ({settings.gemini_model}) is temporarily unavailable, "
+        "so I could not process that instruction right now. Please check your Gemini API configuration or try again."
+    )
+    return AgentResponse(
+        thread_id=public_thread_id,
+        status="degraded",
+        mode=mode,
+        reply=reply,
+        spoken_text=format_spoken_text(reply),
+        ui_card=UICard(
+            type="info",
+            title=f"Welcome, {ctx.name}",
+            subtitle=f"Role: {ctx.role} · Recent bookings: {len(ctx.recent_bookings)}",
+        ),
+        model=settings.gemini_model,
+        intent=intent_info.intent,
+        sentiment=intent_info.sentiment,
+        fast_path_used=False,
+    )

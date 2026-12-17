@@ -1,0 +1,85 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+BOW_DIR = Path(__file__).resolve().parents[1]
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from bow/.env."""
+
+    # LLM / Gemini
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+
+    # LangSmith / LangChain Tracing
+    langchain_tracing_v2: bool = False
+    langchain_api_key: str = ""
+    langchain_project: str = "bow"
+    langchain_endpoint: str = "https://api.smith.langchain.com"
+
+    # FastAPI / Server
+    app_env: str = "development"
+    host: str = "0.0.0.0"
+    port: int = 8002
+    backend_url: str = "http://127.0.0.1:8000"
+
+    # MCP Client Configuration
+    mcp_server_url: str = "http://127.0.0.1:8001/mcp"
+    mcp_connect_timeout_seconds: float = 3.0
+    mcp_request_timeout_seconds: float = 15.0
+    mcp_max_retries: int = 2
+
+    # Auth / JWT & Service-to-Service
+    jwt_secret: str = ""
+    jwt_algorithm: str = "HS256"
+    jwt_issuer: str = "aigonic-backend"
+    jwt_audience: str = "aigonic-api"
+    mcp_jwt_audience: str = "aigonic-mcp"
+    bow_jwt_audience: str = "aigonic-bow"
+    service_auth_secret: str = ""
+
+    # Database
+    database_url: str = ""
+
+    # Logfire (BOW service name)
+    logfire_token: str = ""
+    logfire_service_name: str = "Aigonic-daily-utility"
+    logfire_service_version: str = "1.0.0"
+
+    model_config = SettingsConfigDict(
+        env_file=str(BOW_DIR / ".env"),
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    @property
+    def sqlalchemy_database_url(self) -> str:
+        """Normalize PostgreSQL URLs to use the installed psycopg v3 driver."""
+        url = self.database_url.strip()
+        if url.startswith("postgres://"):
+            return "postgresql+psycopg://" + url[len("postgres://") :]
+        if url.startswith("postgresql://"):
+            return "postgresql+psycopg://" + url[len("postgresql://") :]
+        return url
+
+    @property
+    def psycopg_database_url(self) -> str:
+        """Return raw PostgreSQL URI compatible with psycopg / AsyncPostgresSaver."""
+        url = self.database_url.strip()
+        if url.startswith("postgresql+psycopg://"):
+            return "postgresql://" + url[len("postgresql+psycopg://") :]
+        if url.startswith("postgres://"):
+            return "postgresql://" + url[len("postgres://") :]
+        return url
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

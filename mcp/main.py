@@ -1,0 +1,63 @@
+from contextlib import asynccontextmanager
+
+import logfire
+import uvicorn
+from fastmcp import FastMCP
+
+from config import init_config, settings
+from features.auth import AuthASGIMiddleware
+from features.backend_proxy import close_backend_client, get_backend_client
+from features.bookings import register_booking_tools
+from features.catalog import register_catalog_tools
+from features.health import register_health_routes
+
+
+@asynccontextmanager
+async def mcp_lifespan(_server: FastMCP):
+    """Initialize shared pools on startup and clean up gracefully on shutdown."""
+    get_backend_client()
+    logfire.info(
+        "mcp.server.started",
+        service=settings.mcp_logfire_service_name,
+        host=settings.mcp_host,
+        port=settings.mcp_port,
+        path=settings.mcp_path,
+        stateless_http=True,
+    )
+    try:
+        yield
+    finally:
+        await close_backend_client()
+        logfire.info("mcp.server.stopped", service=settings.mcp_logfire_service_name)
+
+
+mcp = FastMCP(
+    name=settings.mcp_logfire_service_name or "Aigonic-mcp",
+    version=settings.logfire_service_version,
+    lifespan=mcp_lifespan,
+)
+
+register_health_routes(mcp)
+register_catalog_tools(mcp)
+register_booking_tools(mcp)
+
+http_app = mcp.http_app(
+    transport="http",
+    path=settings.mcp_path,
+    stateless_http=True,
+)
+init_config(app=http_app)
+app = AuthASGIMiddleware(http_app, exempt_paths={"/health"})
+
+
+def main() -> None:
+    uvicorn.run(
+        app,
+        host=settings.mcp_host,
+        port=settings.mcp_port,
+        log_level="info",
+    )
+
+
+if __name__ == "__main__":
+    main()
