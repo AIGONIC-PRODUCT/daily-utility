@@ -81,21 +81,6 @@ export function FloatingCategories({
           </span>
           <h2>{tx('What do you need today?')}</h2>
           <p>{tx('Select a floating service bubble to browse verified professionals and subcategories.')}</p>
-          {selected && selected.subcategories.length > 0 && (
-            <div className="floating-subcategories" role="group" aria-label={tx('Subcategories')}>
-              <span className="floating-sub-label">{tx(selected.name)}:</span>
-              {selected.subcategories.map((sub) => (
-                <button
-                  key={sub.id}
-                  type="button"
-                  className="floating-sub-pill"
-                  onClick={() => navigate(`/services?category=${encodeURIComponent(selected.name)}&subcategory=${encodeURIComponent(sub.name)}`)}
-                >
-                  {tx(sub.name)}
-                </button>
-              ))}
-            </div>
-          )}
           <button type="button" className="floating-view-all" onClick={() => navigate('/services')}>
             {tx('View all services')} <ArrowRight size={15} />
           </button>

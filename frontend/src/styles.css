@@ -1041,14 +1041,15 @@ select option {
   gap: 6px;
 }
 
-.home-screen-stack {
+.home-screen-stack,
+.services-screen-stack {
   gap: 18px;
 }
 
 .service-card-body {
   display: grid;
-  gap: 7px;
-  padding: 14px;
+  gap: 8px;
+  padding: 15px 14px 14px;
 }
 
 .service-card-body > small {
@@ -4439,7 +4440,7 @@ html[data-theme="dark"] .floating-categories-band {
 
 .floating-categories-copy {
   display: grid;
-  gap: 12px;
+  gap: 14px;
   justify-items: start;
   z-index: 2;
 }
@@ -4473,40 +4474,8 @@ html[data-theme="dark"] .floating-categories-band {
   max-width: 390px;
 }
 
-.floating-subcategories {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 7px;
-  margin-top: 4px;
-}
-
-.floating-sub-label {
-  font-size: 11px;
-  font-weight: 700;
-  color: #ffb45c;
-}
-
-.floating-sub-pill {
-  border: 1px solid rgb(255 255 255 / 0.28);
-  background: rgb(255 255 255 / 0.12);
-  color: #ffffff;
-  border-radius: 999px;
-  padding: 6px 12px;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 200ms ease, transform 200ms ease, border-color 200ms ease;
-}
-
-.floating-sub-pill:hover {
-  background: #ffffff;
-  color: #064f4b;
-  transform: translateY(-1px);
-}
-
 .floating-view-all {
-  margin-top: 6px;
+  margin-top: 4px;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -5297,7 +5266,7 @@ html[data-theme="dark"] .live-location-bar.is-error {
 
 .live-location-bar.is-error .live-location-pin {
   background: rgba(224, 82, 82, 0.12);
-  color: #dc2626;
+  color: var(--color-status-danger-text, #b31920);
 }
 
 html[data-theme="dark"] .live-location-pin {
@@ -5306,7 +5275,7 @@ html[data-theme="dark"] .live-location-pin {
 }
 
 html[data-theme="dark"] .live-location-bar.is-error .live-location-pin {
-  color: #f87171;
+  color: var(--color-status-danger-text, #ff9ca0);
 }
 
 .location-live-dot {
@@ -5344,11 +5313,11 @@ html[data-theme="dark"] .live-location-copy small {
 }
 
 .live-location-bar.is-error .live-location-copy small {
-  color: #dc2626;
+  color: var(--color-status-danger-text, #b31920);
 }
 
 html[data-theme="dark"] .live-location-bar.is-error .live-location-copy small {
-  color: #f87171;
+  color: var(--color-status-danger-text, #ff9ca0);
 }
 
 .live-location-copy b {

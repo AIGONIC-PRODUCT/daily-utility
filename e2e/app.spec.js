@@ -44,7 +44,8 @@ test('home and services adapt at mobile, tablet and desktop widths', async ({ pa
   await expect(page).toHaveURL(/\/$/);
   await page.locator('.bottom-nav').getByRole('link', { name: /Services/ }).click();
   await expect(page).toHaveURL(/\/services$/);
-  await expect(page.getByRole('tablist', { name: 'Service categories' })).toBeVisible();
+  await expect(page.getByLabel('Search all services')).toBeVisible();
+  await expect(page.locator('.filter-row')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Pipe & Faucet Fix/ })).toBeVisible();
 });
 
@@ -330,7 +331,7 @@ test('back button returns from a directly opened service to the catalogue', asyn
   await page.goto('/service/1');
   await page.getByRole('button', { name: 'Go back' }).click();
   await expect(page).toHaveURL(/\/services$/);
-  await expect(page.getByRole('tablist', { name: 'Service categories' })).toBeVisible();
+  await expect(page.getByLabel('Search all services')).toBeVisible();
 });
 
 test('AI service search ranks matching catalogue services', async ({ page }) => {
@@ -362,7 +363,7 @@ test('settings language selection applies Tamil and persists across reloads', as
   await expect(page.getByRole('heading', { name: 'அமைப்புகள்' })).toBeVisible();
   await page.goto('/services');
   await expect(page.getByPlaceholder('குழாய், சுத்தம் போன்றவற்றை தேடுங்கள்...')).toBeVisible();
-  await expect(page.getByRole('tab', { name: 'அனைத்தும்' })).toBeVisible();
+  await expect(page.locator('.filter-row')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /ஆழமான வீட்டு சுத்தம்/ })).toBeVisible();
 });
 
@@ -513,7 +514,7 @@ test('registration opens with split-screen account selection, enforces unique mo
     buffer: Buffer.from('%PDF-1.4\n%%EOF'),
   });
   await page.getByRole('button', { name: /Create account/ }).click();
-  expect(workerRegisterRequested).toBe(true);
+  await expect.poll(() => workerRegisterRequested).toBe(true);
 });
 
 test('development worker login pre-fills the seeded mobile number and enters the worker workspace via OTP', async ({ page }, testInfo) => {
@@ -592,7 +593,7 @@ test('dark theme persists and reduced motion remains enabled', async ({ page }, 
     ? page.locator('.bottom-nav').getByRole('link', { name: /Services/ })
     : page.locator('.sidebar').getByRole('link', { name: 'Services' });
   await servicesLink.click();
-  await expect(page.getByRole('tablist', { name: 'Service categories' })).toBeVisible();
+  await expect(page.getByLabel('Search all services')).toBeVisible();
   const directory = page.locator('.catalog-grid .service-card').first();
   await expect(directory).toBeVisible();
   await expect(directory).toHaveCSS('opacity', '1');
@@ -825,11 +826,12 @@ test('workers can toggle availability, accept a request, and cancel before trave
   await expect(page.getByRole('heading', { name: 'No current requests' })).toBeVisible();
 });
 
-test('services page renders categories and cards directly without intro header or location filter', async ({ page }) => {
+test('services page renders cards directly without intro header, location filter, or filter rows', async ({ page }) => {
   await page.goto('/services');
   await expect(page.getByRole('heading', { name: 'All services' })).toHaveCount(0);
   await expect(page.locator('.service-location-filter')).toHaveCount(0);
-  await expect(page.getByRole('tablist', { name: 'Service categories' })).toBeVisible();
+  await expect(page.locator('.filter-row')).toHaveCount(0);
+  await expect(page.locator('.service-card-badge')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Pipe & Faucet Fix/ })).toBeVisible();
 });
 
@@ -873,11 +875,29 @@ test('agency can manage services and the management screen passes accessibility 
     }
     return route.fulfill({ status: 204 });
   });
+  await page.addInitScript(() => {
+    const deniedError = { code: 1, message: 'User denied Geolocation', PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 };
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: {
+        getCurrentPosition: (_ok, err) => err?.(deniedError),
+        watchPosition: (_ok, err) => { err?.(deniedError); return 1; },
+        clearWatch: () => {},
+      },
+    });
+  });
   await page.goto('/');
+  await expect(page.locator('.live-location-copy > small')).toHaveText('LOCATION ACCESS');
   const homepageAccessibility = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
     .analyze();
   expect(homepageAccessibility.violations).toEqual([]);
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+  const darkHomepageAccessibility = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze();
+  expect(darkHomepageAccessibility.violations).toEqual([]);
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
   await page.goto('/admin/login');
   await page.getByLabel('Administrator email').fill('admin@workerconnect.local');
   await page.getByLabel('Password').fill('ChangeMe123!');
@@ -958,7 +978,10 @@ test('workers can upload and remove private verification documents', async ({ pa
   await page.getByRole('button', { name: /Send OTP/ }).click();
   await page.getByLabel('Verification digit 1').fill('123456');
   await page.getByRole('button', { name: /Verify & sign in/ }).click();
+  const initialDocsPromise = page.waitForResponse('**/api/worker/documents');
   await page.getByRole('button', { name: /Open profile/ }).click();
+  await expect(page).toHaveURL(/\/profile/);
+  await initialDocsPromise;
   await expect(page.getByRole('heading', { name: 'Verification documents' })).toBeVisible();
   await expect(page.getByLabel('Upload identity document')).toBeEnabled();
   await page.getByLabel('Upload identity document').setInputFiles({ name: 'identity.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 test document') });
@@ -1761,8 +1784,20 @@ test('customer homepage removes promotional offers, around-you sections, and ser
   await expect(page.getByText('People you can trust')).toHaveCount(0);
   await expect(page.locator('.provider-grid')).toHaveCount(0);
   await expect(page.locator('.trust-strip')).toHaveCount(0);
+  await expect(page.locator('.floating-subcategories')).toHaveCount(0);
+  await expect(page.locator('.floating-sub-pill')).toHaveCount(0);
+  await expect(page.locator('.floating-categories-band').getByText('Pipe Leakage')).toHaveCount(0);
+  await page.locator('.category-circle').first().hover();
+  await expect(page.locator('.floating-subcategories')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /View all services/ })).toBeVisible();
 
   await page.goto('/services');
+  await expect(page.locator('.filter-row')).toHaveCount(0);
+  await expect(page.locator('.service-card-badge')).toHaveCount(0);
+  await expect(page.locator('.service-card-body small')).toHaveCount(0);
+  await expect(page.getByText('15% OFF')).toHaveCount(0);
+  await expect(page.getByText('POPULAR')).toHaveCount(0);
+  await expect(page.getByText('New', { exact: true })).toHaveCount(0);
   const cardImgSrcs = await page.locator('.catalog-grid .service-card img').evaluateAll((els) => els.map((img) => img.getAttribute('src')));
   expect(cardImgSrcs.length).toBeGreaterThan(1);
   expect(new Set(cardImgSrcs).size).toBe(cardImgSrcs.length);

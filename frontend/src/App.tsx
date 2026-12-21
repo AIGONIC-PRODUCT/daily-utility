@@ -296,7 +296,7 @@ function App() {
     <main className={`${isAuth ? 'auth-main' : 'main-content'}${['/register', '/login'].includes(location.pathname) ? ' is-register-split' : ''}`}>
       <AnimatePresence mode="wait"><m.div key={location.pathname} variants={pageVariants} initial={reduced ? 'reducedInitial' : 'initial'} animate={reduced ? 'reducedAnimate' : 'animate'} exit={reduced ? 'reducedExit' : 'exit'}>
         <Suspense fallback={<div className="screen-stack" role="status" aria-live="polite">{tx('Loading section…')}</div>}>
-        <Routes>
+        <Routes location={location}>
           <Route path="/login" element={<Login onLogin={setUser} />} /><Route path="/admin/login" element={<AdminLogin />} /><Route path="/register" element={<Register onLogin={setUser} />} />
           <Route path="/splash" element={<SplashScreen logo={photo('logo.webp')} />} /><Route path="/onboarding" element={<Onboarding />} /><Route path="/forgot-password" element={<Navigate to="/login" replace />} />
           <Route path="/" element={user?.role === 'agency' ? <AgencyDashboard /> : user?.role === 'worker' ? <WorkerDashboard user={user} /> : <HomeScreen onOpenDetector={() => setDetectorOpen(true)} />} />
@@ -427,19 +427,16 @@ function ServiceCard({ service, imageUrl, showCart = false }: { service: Service
   const isCompared = compareIds.includes(service.id);
   const isWishlisted = wishlistIds.includes(service.id);
   const resolvedImage = imageUrl || getServiceImage(service);
-  const badgeText = service.offer_label || (!service.review_count ? 'New' : null);
   return (
     <div className="service-card-wrap">
       <button className="service-card" onClick={() => navigate(`/service/${service.id}`)}>
         <div className="service-card-media">
           <img src={resolvedImage} alt={tx(service.name)} loading="lazy" />
-          {badgeText && <span className={`service-card-badge ${badgeText === 'New' ? 'is-new' : ''}`}>{tx(badgeText)}</span>}
         </div>
         <span className="service-card-body">
-          <small>{tx(service.category)}{service.subcategory ? ` · ${tx(service.subcategory)}` : ''}</small>
           <b>{tx(service.name)}</b>
           {service.description && <p className="service-card-desc">{tx(service.description)}</p>}
-          <span className="rating"><Star size={14} fill="currentColor" /> {service.review_count ? service.rating : tx('New')} <i>({tx('{{count}} reviews', { count: service.review_count || 0 })})</i></span>
+          <span className="rating"><Star size={14} fill="currentColor" /> {service.review_count ? service.rating : '0.0'} <i>({tx('{{count}} reviews', { count: service.review_count || 0 })})</i></span>
           <strong>{service.is_free ? tx('Free') : `${tx('From')} ${money(service.base_price)}`}</strong>
         </span>
       </button>
@@ -463,8 +460,8 @@ function Services() {
   useTranslation();
   const reduced = useReducedMotion();
  const [params, setParams]=useSearchParams();
- const [filter,setFilter]=useState(params.get('category')||'All');
- const [subFilter,setSubFilter]=useState(params.get('subcategory')||'All');
+ const filter=params.get('category')||'All';
+ const subFilter=params.get('subcategory')||'All';
  const [q,setQ]=useState(params.get('q')||'');
  const { compareIds, toggleCompare, addRecentSearch } = useCartStore();
  const locationQuery=params.get('location')||'';
@@ -474,7 +471,6 @@ function Services() {
  });
  const catalogServices=serviceQuery.data||[];
  const serviceImageMap=assignUniqueServiceImages(catalogServices);
- const categories=['All',...new Set(catalogServices.map((service)=>service.category))];
  const [aiResults,setAiResults]=useState<Service[]|null>(null);
  const [summary,setSummary]=useState('');
  const [searching,setSearching]=useState(false);
@@ -493,11 +489,10 @@ function Services() {
  };
  useEffect(()=>{if(params.get('q'))void runSearch();},[]);
  const availableAiIds=new Set(catalogServices.map((service)=>service.id));
- const subcategories = ['All', ...new Set(catalogServices.filter((s) => filter === 'All' || s.category === filter).map((s) => s.subcategory).filter((v): v is string => Boolean(v)))];
  const needle=q.toLowerCase();
  const services=(aiResults||catalogServices).filter((service)=>(aiResults===null||availableAiIds.has(service.id))&&(filter==='All'||service.category===filter)&&(subFilter==='All'||!service.subcategory||service.subcategory===subFilter)&&(aiResults!==null||!q||`${service.name} ${tx(service.name)} ${service.category} ${tx(service.category)} ${service.subcategory||''} ${tx(service.subcategory||'')} ${service.description} ${tx(service.description)}`.toLowerCase().includes(needle)));
  const comparedServices = catalogServices.filter((s) => compareIds.includes(s.id));
- return <div className="screen-stack">
+ return <div className="screen-stack services-screen-stack">
    <div className="search-wrap catalog-search"><Search size={18}/><input aria-label={tx('Search all services')} value={q} onChange={(event)=>{setQ(event.target.value);setAiResults(null);setSummary('');}} onKeyDown={(event)=>event.key==='Enter'&&void runSearch()} placeholder={tx('Search plumbing, cleaning...')}/><IconButton label={tx(searching?'Searching':'Search with AI')} onClick={()=>void runSearch()} disabled={searching}><Sparkles size={17}/></IconButton></div>
    {locationQuery && (
      <div className="service-location-filter">
@@ -507,8 +502,6 @@ function Services() {
    )}
    {serviceQuery.error&&<p role="alert" className="form-error">{serviceQuery.error instanceof Error?serviceQuery.error.message:tx('Could not load services.')}</p>}
    {summary&&<p className="search-summary" role="status">{summary}</p>}
-   <div className="filter-row" role="tablist" aria-label={tx('Service categories')}>{categories.map((category)=><button role="tab" aria-selected={filter===category} className={filter===category?'selected':''} key={category} onClick={()=>{setFilter(category);setSubFilter('All');}}>{tx(category)}</button>)}</div>
-   {subcategories.length > 2 && <div className="filter-row" aria-label={tx('Subcategories')}>{subcategories.map((sub)=><button type="button" className={subFilter===sub?'selected':''} key={sub} onClick={()=>setSubFilter(sub)}>{tx(sub)}</button>)}</div>}
    {comparedServices.length >= 2 && (
      <Surface className="service-compare-panel">
        <div className="section-header"><h2>{tx('Service comparison')}</h2></div>
@@ -518,7 +511,7 @@ function Services() {
              <b>{tx(s.name)}</b>
              <small>{tx(s.category)} · {tx(s.duration || '1 hr')}</small>
              <strong>{s.is_free ? tx('Free') : money(s.base_price)}</strong>
-             <span>★ {s.rating || tx('New')}</span>
+             <span>★ {s.rating || '0.0'}</span>
              <button type="button" className="decline-link" onClick={() => toggleCompare(s.id)}>{tx('Remove')}</button>
            </div>
          ))}
