@@ -1,5 +1,5 @@
-from fastapi import APIRouter, File, Form, UploadFile
-from app.ai import detect_service_from_image
+from fastapi import APIRouter
+from app.ai import _catalog, _service_dict, support_reply
 from app.endpoint.v1.shared import *
 from app.endpoint.v1.shared import _score_matching_workers
 from app.schemas import AIPriceEstimateRequest
@@ -16,24 +16,6 @@ def ai_config():
 @router.post(f"{settings.api_prefix}/ai/search")
 def ai_search(payload: AISearchRequest, db: Session = Depends(get_db)):
     return search_services(db, payload.query, payload.limit)
-
-
-@router.post(f"{settings.api_prefix}/ai/detect-service")
-async def ai_detect_service(
-    file: UploadFile = File(...),
-    hint: str = Form(default=""),
-    db: Session = Depends(get_db),
-):
-    suffix = Path(file.filename or "").suffix.lower()
-    expected = ALLOWED_PHOTO_TYPES.get(suffix)
-    if not expected or file.content_type != expected[0]:
-        raise HTTPException(status_code=415, detail="Upload a JPG, PNG, or WebP photo of the issue")
-    content = await file.read(settings.max_upload_bytes + 1)
-    if not content or len(content) > settings.max_upload_bytes:
-        raise HTTPException(status_code=413, detail="Photos must be 5 MB or smaller")
-    if not content.startswith(expected[1]):
-        raise HTTPException(status_code=415, detail="Uploaded photo content does not match its file type")
-    return detect_service_from_image(db, content, file.filename or "issue.jpg", expected[0], hint[:300])
 
 
 @router.post(f"{settings.api_prefix}/ai/price-estimate")
@@ -83,10 +65,49 @@ def ai_recommend_workers(
     ]
 
 
+def _user_chat_context(db: Session, user: User | None) -> dict | None:
+    if not user:
+        return None
+    stmt = select(Booking).order_by(Booking.created_at.desc()).limit(10)
+    if user.role == "customer":
+        stmt = stmt.where(Booking.customer_id == user.id)
+    elif user.role == "worker":
+        stmt = stmt.where(Booking.worker_id == user.id)
+    else:
+        return {"id": user.id, "name": user.name, "role": user.role, "bookings": []}
+
+    rows = list(db.scalars(stmt).all())
+    bookings_ctx = []
+    for booking in rows:
+        service = db.get(Service, booking.service_id)
+        worker = db.get(User, booking.worker_id) if booking.worker_id else None
+        invoice = db.scalar(select(Invoice).where(Invoice.booking_id == booking.id))
+        bookings_ctx.append({
+            "id": booking.id,
+            "code": booking.code,
+            "status": booking.status,
+            "booking_type": booking.booking_type,
+            "service_name": service.name if service else "Home service",
+            "scheduled_at": booking.scheduled_at.isoformat() if booking.scheduled_at else None,
+            "worker_name": worker.name if worker else None,
+            "invoice": {
+                "invoice_number": invoice.invoice_number,
+                "total_amount": float(invoice.total_amount),
+                "payment_status": invoice.payment_status,
+                "payment_method": invoice.payment_method,
+            } if invoice else None,
+        })
+    return {"id": user.id, "name": user.name, "role": user.role, "bookings": bookings_ctx}
+
+
 @router.post(f"{settings.api_prefix}/ai/chat")
 def ai_chat(payload: AIChatRequest, db: Session = Depends(get_db), user: User | None = Depends(get_optional_user)):
-    context = {"name": user.name, "role": user.role} if user else None
+    context = _user_chat_context(db, user)
     history = [item.model_dump() for item in payload.history]
     if settings.ai_enabled:
-        return invoke_support_graph(payload.message, history, context, payload.language)
+        enriched = {
+            **(context or {}),
+            "service_catalog": [_service_dict(item) for item in _catalog(db)],
+        }
+        return invoke_support_graph(payload.message, history, enriched, payload.language)
     return support_reply(db, payload.message, history, context, payload.language)

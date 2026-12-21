@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion } from 'framer-motion';
 import { Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Activity, ArrowDown, ArrowLeft, ArrowRight, Bell, BriefcaseBusiness, CalendarDays, Camera, Check, ChevronRight, Clock3, Copy, CreditCard, ExternalLink, Eye, FileText, Headphones, Heart, Home, LogOut, MapPin, MessageSquare, Mic, Moon, MoreHorizontal, Phone, Plus, RefreshCw, RotateCcw, Search, Send, Settings, Share2, ShieldCheck, ShoppingBag, Sparkles, Star, Trash2, Upload, UserRound, Users, Volume2, Wrench, X } from 'lucide-react';
+import { AlertTriangle, Activity, ArrowDown, ArrowLeft, ArrowRight, Bell, Bot, BriefcaseBusiness, CalendarDays, Camera, Check, ChevronRight, Clock3, Copy, CreditCard, ExternalLink, Eye, FileText, Headphones, Heart, Home, LogOut, MapPin, MessageSquare, Mic, Moon, Phone, Plus, RefreshCw, RotateCcw, Search, Settings, Share2, ShieldCheck, ShoppingBag, Sparkles, Star, Trash2, Upload, UserRound, Users, Volume2, Wrench, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import { API_URL, ApiError, TOKEN_KEY, api, download, getAccessToken, getCurrentCoordinates, isUnauthorizedError, reverseGeocodeAddress, setAccessToken, subscribeUnauthorized } from './services/api';
@@ -38,7 +38,6 @@ const ProfileAddresses = lazy(() => import('./components/organisms/ProfileAddres
 const RefundManager = lazy(() => import('./components/organisms/RefundManager').then((module) => ({ default: module.RefundManager })));
 const AdminLogin = lazy(() => import('./components/organisms/AdminLogin').then((module) => ({ default: module.AdminLogin })));
 const FloatingCategories = lazy(() => import('./components/organisms/FloatingCategories').then((module) => ({ default: module.FloatingCategories })));
-const AiImageDetector = lazy(() => import('./components/organisms/AiImageDetector').then((module) => ({ default: module.AiImageDetector })));
 const MultiServiceCartSheet = lazy(() => import('./components/organisms/MultiServiceCartSheet').then((module) => ({ default: module.MultiServiceCartSheet })));
 const WorkerExtrasPanel = lazy(() => import('./components/organisms/WorkerExtrasPanel').then((module) => ({ default: module.WorkerExtrasPanel })));
 const BookingEnhancements = lazy(() => import('./components/organisms/BookingEnhancements').then((module) => ({ default: module.BookingEnhancements })));
@@ -146,10 +145,8 @@ function App() {
   const [checking, setChecking] = useState(Boolean(getAccessToken()));
   const role = user?.role === 'worker' ? 'worker' : 'customer';
   const links = user?.role === 'agency' ? agencyLinks : role === 'worker' ? workerLinks : customerLinks;
-  const [supportOpen, setSupportOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
-  const [detectorOpen, setDetectorOpen] = useState(false);
   const cartCount = useCartStore((state) => state.items.reduce((sum, item) => sum + item.quantity, 0));
   const { theme } = useThemeStore();
   const online = useOnlineStatus();
@@ -288,7 +285,7 @@ function App() {
       <aside className="sidebar" aria-label="Main navigation">
         <div className="brand"><img src={photo('logo.webp')} alt="" /><span>daily<span>utility</span></span></div>
         <p className="nav-caption">{tx('WORKSPACE')}</p>{links.map(({ to, label, icon: Icon }) => <NavLink end={to === '/'} to={to} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`} key={to}><Icon size={19} strokeWidth={1.8} /><span>{tx(label)}</span>{to === '/notifications' && unreadNotificationCount > 0 && <i className="nav-dot" />}</NavLink>)}
-        <div className="side-help"><span className="help-icon"><Headphones size={19} /></span><b>{tx('Need a hand?')}</b><small>{tx('We’re here to help.')}</small><button onClick={() => setSupportOpen(true)}>{tx('Visit help centre')} <ArrowRight size={14} /></button></div>
+        <div className="side-help"><span className="help-icon"><Headphones size={19} /></span><b>{tx('Need a hand?')}</b><small>{tx('We’re here to help.')}</small><button onClick={() => setChatOpen(true)}>{tx('Visit help centre')} <ArrowRight size={14} /></button></div>
         <button className="profile-mini" onClick={() => navigate('/profile')}><span className="avatar">{initials(user?.name)}</span><span><b>{user?.name || 'Guest'}</b><small>{titleCase(user?.role || 'visitor')}</small></span><ChevronRight size={16} /></button>
       </aside>
       <header className="topbar"><div className="topbar-left">{!isHomePage && <IconButton className="page-back-button" label="Go back" onClick={goBack}><ArrowLeft/></IconButton>}<span className="breadcrumb">{tx(titleCase(location.pathname.split('/')[1] || 'Home'))}</span></div><div className="topbar-actions"><TopLocationChip />{role === 'customer' && <IconButton label="Open multi-service cart" onClick={() => setCartOpen(true)}><ShoppingBag />{cartCount > 0 && <i className="badge-dot" />}</IconButton>}<LanguageToggle showToast /><ThemeToggle /><IconButton label={unreadNotificationCount ? `Open notifications, ${unreadNotificationCount} unread` : 'Open notifications'} onClick={() => navigate('/notifications')}><Bell />{unreadNotificationCount > 0 && <i className="badge-dot" />}</IconButton><button className="top-avatar" onClick={() => navigate('/profile')}><span aria-hidden="true">{initials(user?.name)}</span><span className="sr-only">Open profile</span></button></div></header>
@@ -299,7 +296,7 @@ function App() {
         <Routes location={location}>
           <Route path="/login" element={<Login onLogin={setUser} />} /><Route path="/admin/login" element={<AdminLogin />} /><Route path="/register" element={<Register onLogin={setUser} />} />
           <Route path="/splash" element={<SplashScreen logo={photo('logo.webp')} />} /><Route path="/onboarding" element={<Onboarding />} /><Route path="/forgot-password" element={<Navigate to="/login" replace />} />
-          <Route path="/" element={user?.role === 'agency' ? <AgencyDashboard /> : user?.role === 'worker' ? <WorkerDashboard user={user} /> : <HomeScreen onOpenDetector={() => setDetectorOpen(true)} />} />
+          <Route path="/" element={user?.role === 'agency' ? <AgencyDashboard /> : user?.role === 'worker' ? <WorkerDashboard user={user} /> : <HomeScreen />} />
           <Route path="/services" element={<Services />} /><Route path="/service/:id" element={<ServiceDetail />} /><Route path="/jobs" element={<WorkerDashboard user={user} />} />
           <Route path="/bookings" element={<Bookings />} /><Route path="/booking/:id" element={<BookingDetail />} />
           <Route path="/track/:token" element={<SharedBookingTracking />} />
@@ -309,23 +306,21 @@ function App() {
           <Route path="/admin/reports/users" element={<AdminUserReports />} />
           <Route path="/admin/reports/workers" element={<AdminWorkerReports />} />
           <Route path="/admin/services" element={<ServiceAdmin />} />
-          <Route path="/settings" element={<SettingsScreen onLogout={logout} />} /><Route path="*" element={<HomeScreen onOpenDetector={() => setDetectorOpen(true)} />} />
+          <Route path="/settings" element={<SettingsScreen onLogout={logout} />} /><Route path="*" element={<HomeScreen />} />
         </Routes>
         </Suspense>
       </m.div></AnimatePresence>
     </main>
     {!isAuth && <nav className="bottom-nav" aria-label={tx('Mobile navigation')}>{links.map(({ to, label, icon: Icon }) => <NavLink end={to === '/'} to={to} key={to} className={({ isActive }) => `bottom-link ${isActive ? 'active' : ''}`}><span><Icon size={20} /></span><small>{tx(label)}</small></NavLink>)}</nav>}
-    {!isAuth && <button className="support-fab" aria-label={tx('Help')} title={tx('Open voice assistant')} onClick={() => setChatOpen(true)}><Headphones size={20} /><span>{tx('Help')}</span></button>}
-    <BottomSheet open={supportOpen} onOpenChange={setSupportOpen} title={tx('Help centre')}><div className="sheet-help"><Headphones /><h3>{tx('Here when you need us')}</h3><p>{tx('Browse booking help, call our support team, or talk to the Daily Utility assistant.')}</p><Button onClick={() => { setSupportOpen(false); setChatOpen(true); }}>{tx('Ask the assistant')}</Button></div></BottomSheet>
+    {!isAuth && <button className="support-fab" aria-label={tx('Help')} title={tx('Open Daily Utility Assistant')} onClick={() => setChatOpen(true)}><Headphones size={20} /><span>{tx('Help')}</span></button>}
     <BottomSheet open={cartOpen} onOpenChange={setCartOpen} title={tx('Multi-service cart')}><Suspense fallback={<p>{tx('Loading cart…')}</p>}><MultiServiceCartSheet onDone={() => setCartOpen(false)} /></Suspense></BottomSheet>
-    <BottomSheet open={detectorOpen} onOpenChange={setDetectorOpen} title={tx('AI Photo Issue Detection')}><Suspense fallback={<p>{tx('Loading detector…')}</p>}><AiImageDetector onSelectDone={() => setDetectorOpen(false)} /></Suspense></BottomSheet>
   </div>
   {chatOpen && <Assistant user={user} onNavigate={() => setChatOpen(false)} onClose={() => setChatOpen(false)} />}
   </LazyMotion>;
 }
 
 function initials(name?: string) { return (name || 'Guest').split(' ').map((part) => part[0]).slice(0, 2).join('').toUpperCase(); }
-function HomeScreen({ onOpenDetector }: { onOpenDetector: () => void }) {
+function HomeScreen() {
   useTranslation();
   const [query, setQuery] = useState('');
   const [voiceListening, setVoiceListening] = useState(false);
@@ -394,9 +389,6 @@ function HomeScreen({ onOpenDetector }: { onOpenDetector: () => void }) {
       </button>
       <IconButton label={tx(voiceListening ? 'Listening for voice search' : 'Voice search')} onClick={startVoiceSearch} className={voiceListening ? 'is-listening-icon' : ''}>
         <Mic size={17} />
-      </IconButton>
-      <IconButton label={tx('Detect service from photo')} onClick={onOpenDetector}>
-        <Camera size={17} />
       </IconButton>
       <button className="search-submit" aria-label={tx('Search')} onClick={() => submitSearch()}><ArrowRight size={18} /></button>
       {suggestions.length > 0 && <div className="autocomplete" role="listbox">{suggestions.map((item) => <button role="option" key={item} onClick={() => { setQuery(item); setSuggestions([]); submitSearch(item); }}><Search size={15} />{tx(item)}<ArrowRight size={15} /></button>)}</div>}
@@ -2292,110 +2284,298 @@ function SettingsScreen({onLogout}:{onLogout:()=>void}) {
   </div>;
 }
 function Toggle({checked,onChange}:{checked:boolean;onChange:(v:boolean)=>void}) { return <button role="switch" aria-checked={checked} className={`toggle ${checked?'on':''}`} onClick={()=>onChange(!checked)}><span/></button>; }
-function Assistant({user,onNavigate,onClose}:{user:User|null;onNavigate:()=>void;onClose:()=>void}) {
-  const navigate=useNavigate();
-  const dialogRef=useRef<HTMLElement>(null);
-  const [messages,setMessages]=useState<Array<{from:'you'|'assistant';text:string}>>([]);
-  const [input,setInput]=useState('');
-  const [listening,setListening]=useState(false);
-  const [busy,setBusy]=useState(false);
-  const [suggestionsOpen,setSuggestionsOpen]=useState(false);
-  useEffect(()=>{
-    const previousFocus=document.activeElement as HTMLElement|null;
+type ChatAction = { label: string; path: string };
+type AssistantBubble = {
+  from: 'you' | 'assistant';
+  text: string;
+  quickReplies?: string[];
+  actions?: ChatAction[];
+};
+
+const QUICK_HELP_OPTIONS = [
+  'Find a Service',
+  'Service Categories',
+  'Pricing Information',
+  'How to Book',
+  'Track My Booking',
+  'Payment & Invoice',
+  'Contact Support',
+];
+
+function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigate: () => void; onClose: () => void }) {
+  useTranslation();
+  const navigate = useNavigate();
+  const dialogRef = useRef<HTMLElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const initialWelcome: AssistantBubble = {
+    from: 'assistant',
+    text: `${tx('Hello! Welcome to Daily Utility. 👋')}\n${tx("I'm your service assistant. How can I help you today?")}`,
+    quickReplies: QUICK_HELP_OPTIONS.map((item) => tx(item)),
+  };
+  const [messages, setMessages] = useState<AssistantBubble[]>([initialWelcome]);
+  const [input, setInput] = useState('');
+  const [listening, setListening] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const previousFocus = document.activeElement as HTMLElement | null;
     dialogRef.current?.focus();
-    const onKeyDown=(event:KeyboardEvent)=>{if(event.key==='Escape')onClose();};
-    window.addEventListener('keydown',onKeyDown);
-    return()=>{
-      window.removeEventListener('keydown',onKeyDown);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
       previousFocus?.focus?.();
     };
-  },[onClose]);
-  const send=async(prompt=input)=>{
-    const text=prompt.trim();
-    if(!text||busy)return;
-    const history=messages.slice(-12).map((message)=>({role:message.from==='you'?'user' as const:'assistant' as const,content:message.text}));
+  }, [onClose]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, busy]);
+
+  const openPath = (path: string) => {
+    navigate(path);
+    onNavigate();
+  };
+
+  const send = async (prompt = input) => {
+    const text = prompt.trim();
+    if (!text || busy) return;
+    const history = messages
+      .slice(1)
+      .slice(-12)
+      .map((message) => ({ role: message.from === 'you' ? ('user' as const) : ('assistant' as const), content: message.text }));
     setBusy(true);
-    setMessages((items)=>[...items,{from:'you',text}]);
+    setMessages((items) => [...items, { from: 'you', text }]);
     setInput('');
-    setSuggestionsOpen(false);
-    const localRoutes:[RegExp,string,string][]=[
-      [/(service|plumb|clean|electric|price)/i,'services','Opening the service catalogue.'],
-      [/(booking|appointment|track|invoice)/i,'bookings','Opening your bookings.'],
-      [/(profile|account|personal details)/i,'profile','Opening your profile.'],
-      [/(notification|alert)/i,'notifications','Opening your notifications.'],
-      [/(setting|language|dark mode)/i,'settings','Opening your settings.'],
-      [/(worker job|my jobs|work opportunities)/i,'jobs','Opening your work dashboard.'],
+
+    const localRoutes: [RegExp, string, string][] = [
+      [/(service|plumb|clean|electric|price)/i, 'services', 'Opening the service catalogue.'],
+      [/(booking|appointment|track|invoice)/i, 'bookings', 'Opening your bookings.'],
+      [/(profile|account|personal details)/i, 'profile', 'Opening your profile.'],
+      [/(notification|alert)/i, 'notifications', 'Opening your notifications.'],
+      [/(setting|language|dark mode)/i, 'settings', 'Opening your settings.'],
+      [/(worker job|my jobs|work opportunities)/i, 'jobs', 'Opening your work dashboard.'],
     ];
-    const localRoute=localRoutes.find(([pattern])=>pattern.test(text));
-    try{
-      const response=await api<{reply?:string;response?:string;message?:string;navigation?:{page?:string}|null;ai_used?:boolean}>('/ai/chat',{method:'POST',body:{message:text,history,language:i18n.language.split('-')[0]}});
-      const routePaths:Record<string,string>={home:'/',services:'/services',bookings:'/bookings',profile:'/profile',notifications:'/notifications',settings:'/settings',jobs:'/jobs',workers:'/workers',analytics:'/analytics',admin_services:'/admin/services'};
-      let page=response.navigation?.page;
-      if(!page&&response.ai_used===false)page=localRoute?.[1];
-      const requiresAgency=['workers','analytics','admin_services'].includes(page||'');
-      if(requiresAgency&&user?.role!=='agency')page=undefined;
-      if(page==='jobs'&&user?.role!=='worker')page=undefined;
-      const reply=response.reply||response.response||response.message||tx('I am here to help with your Daily Utility account.');
-      setMessages((items)=>[...items,{from:'assistant',text:reply}]);
-      if(page&&routePaths[page]){
-        navigate(routePaths[page]);
-        onNavigate();
+    const localRoute = localRoutes.find(([pattern]) => pattern.test(text));
+
+    try {
+      const response = await api<{
+        reply?: string;
+        response?: string;
+        message?: string;
+        quick_replies?: string[];
+        actions?: ChatAction[];
+        navigation?: { page?: string } | null;
+        ai_used?: boolean;
+      }>('/ai/chat', {
+        method: 'POST',
+        body: { message: text, history, language: i18n.language.split('-')[0] },
+      });
+      const routePaths: Record<string, string> = {
+        home: '/',
+        services: '/services',
+        bookings: '/bookings',
+        profile: '/profile',
+        notifications: '/notifications',
+        settings: '/settings',
+        jobs: '/jobs',
+        workers: '/workers',
+        analytics: '/analytics',
+        admin_services: '/admin/services',
+      };
+      let page = response.navigation?.page;
+      const requiresAgency = ['workers', 'analytics', 'admin_services'].includes(page || '');
+      if (requiresAgency && user?.role !== 'agency') page = undefined;
+      if (page === 'jobs' && user?.role !== 'worker') page = undefined;
+      const reply = response.reply || response.response || response.message || tx('I am here to help with your Daily Utility account.');
+      setMessages((items) => [
+        ...items,
+        {
+          from: 'assistant',
+          text: reply,
+          quickReplies: response.quick_replies?.length ? response.quick_replies : undefined,
+          actions: response.actions?.length ? response.actions : undefined,
+        },
+      ]);
+      if (page && routePaths[page]) {
+        openPath(routePaths[page]);
       }
-    }catch(cause){
-      if(localRoute){
-        setMessages((items)=>[...items,{from:'assistant',text:tx(localRoute[2])}]);
-        const localPaths:Record<string,string>={services:'/services',bookings:'/bookings',profile:'/profile',notifications:'/notifications',settings:'/settings',jobs:'/jobs'};
-        if(localRoute[1]!=='jobs'||user?.role==='worker'){
-          navigate(localPaths[localRoute[1]]);
-          onNavigate();
+    } catch (cause) {
+      if (localRoute) {
+        setMessages((items) => [...items, { from: 'assistant', text: tx(localRoute[2]) }]);
+        const localPaths: Record<string, string> = {
+          services: '/services',
+          bookings: '/bookings',
+          profile: '/profile',
+          notifications: '/notifications',
+          settings: '/settings',
+          jobs: '/jobs',
+        };
+        if (localRoute[1] !== 'jobs' || user?.role === 'worker') {
+          openPath(localPaths[localRoute[1]]);
         }
-      }else{
-        const message=cause instanceof Error?cause.message:'The assistant could not connect.';
-        setMessages((items)=>[...items,{from:'assistant',text:tx('I could not connect just now. Please try again or use the app navigation.')}]);
+      } else {
+        const message = cause instanceof Error ? cause.message : 'The assistant could not connect.';
+        setMessages((items) => [
+          ...items,
+          {
+            from: 'assistant',
+            text: tx('I could not connect just now. Please try again or contact support for account-specific help.'),
+            quickReplies: [tx('Service Categories'), tx('Contact Support')],
+            actions: [{ label: tx('Browse Services'), path: '/services' }],
+          },
+        ]);
         toast.error(message);
       }
-    }finally{
+    } finally {
       setBusy(false);
     }
   };
-  const speak=(text:string)=>{if('speechSynthesis'in window){window.speechSynthesis.cancel();const utterance=new SpeechSynthesisUtterance(text);utterance.lang=({en:'en-IN',ta:'ta-IN',hi:'hi-IN'}[i18n.language.split('-')[0] as 'en'|'ta'|'hi']||'en-IN');window.speechSynthesis.speak(utterance);}};
-  const startVoice=()=>{
-    const Recognition=(window as Window & {webkitSpeechRecognition?:new()=>SpeechRecognitionLike;SpeechRecognition?:new()=>SpeechRecognitionLike}).SpeechRecognition||(window as Window & {webkitSpeechRecognition?:new()=>SpeechRecognitionLike}).webkitSpeechRecognition;
-    if(!Recognition){toast.info(tx('Voice input is not available in this browser. You can type your question instead.'));return;}
-    const recognition=new Recognition();recognition.lang=({en:'en-IN',ta:'ta-IN',hi:'hi-IN'}[i18n.language.split('-')[0] as 'en'|'ta'|'hi']||'en-IN');
-    recognition.onresult=(event: {results:ArrayLike<ArrayLike<{transcript:string}>>})=>{const transcript=event.results[0][0].transcript;setInput(transcript);setListening(false);void send(transcript);};
-    recognition.onerror=()=>setListening(false);recognition.onend=()=>setListening(false);setListening(true);recognition.start();
+
+  const speak = (text: string) => {
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = ({ en: 'en-IN', ta: 'ta-IN', hi: 'hi-IN' }[i18n.language.split('-')[0] as 'en' | 'ta' | 'hi'] || 'en-IN');
+      window.speechSynthesis.speak(utterance);
+    }
   };
-  const starters=['General questions','Explore services','Booking help','Track a booking','Payments','Worker support'].map((phrase)=>tx(phrase));
-  return <div className="assistant-overlay">
-    <section ref={dialogRef} tabIndex={-1} className="assistant-shell" role="dialog" aria-modal="true" aria-labelledby="assistant-heading">
-      <header className="assistant-topbar">
-        <button aria-label={tx('Close assistant')} onClick={onClose}><ArrowLeft/></button>
-        <div><b id="assistant-heading">{tx(messages.length?'How Can I Help You?':'Your Voice Assistant')}</b><small>{tx('Daily Utility · here to help')}</small></div>
-        <button aria-label={tx('More assistant options')} onClick={()=>setSuggestionsOpen((value)=>!value)}><MoreHorizontal/></button>
-      </header>
-      <main className={`assistant-stage ${messages.length?'has-messages':''}`}>
-        {!messages.length ? <>
-          <div className="assistant-welcome"><span>{tx('Welcome, {{name}} 👋',{name:user?.name?.split(' ')[0]||'there'})}</span><h1>{tx('How may I assist you today?')}</h1><p>{tx('Ask a question or choose a topic to get started.')}</p></div>
-          <div className="assistant-starters">{starters.map((item)=><button key={item} onClick={()=>void send(item)}>{item}</button>)}</div>
-          <div className={`assistant-orb ${listening?'is-listening':''}`} aria-hidden="true"><i/><i/><i/><span className="assistant-orb-core"><Sparkles/></span><div className="assistant-wave">{[17,25,34,22,30,18].map((height,index)=><i key={index} style={{height}}/>)}</div></div>
-          {listening&&<span className="assistant-listening" role="status"><i/> {tx("I'm listening…")}</span>}
-        </>:<div className="assistant-conversation" aria-live="polite">
-          {messages.map((message,index)=>message.from==='you'
-            ? <div className="assistant-user-message" key={index}>{message.text}</div>
-            : <article className="assistant-reply-card" key={index}><header><span><Sparkles size={16}/> {tx('Daily Utility AI')}</span><small>{tx('Just now')}</small></header><p>{message.text}</p><button aria-label={tx('Read response aloud')} onClick={()=>speak(message.text)}><Volume2 size={15}/> {tx('Listen')}</button></article>)}
-          {busy&&<article className="assistant-reply-card assistant-thinking" role="status"><span><Sparkles size={16}/> {tx('Thinking…')}</span></article>}
-        </div>}
-      </main>
-      {suggestionsOpen&&<div className="assistant-extra-suggestions">{starters.map((item)=><button key={item} onClick={()=>void send(item)}>{item}</button>)}</div>}
-      <form className="assistant-composer" onSubmit={(event)=>{event.preventDefault();void send();}}>
-        <button type="button" aria-label={tx('Show suggested topics')} onClick={()=>setSuggestionsOpen((value)=>!value)}><Plus/></button>
-        <input aria-label={tx('Ask anything')} placeholder={tx('Ask Anything…')} value={input} onChange={(event)=>setInput(event.target.value)} disabled={busy} />
-        {input.trim() ? <button className="assistant-send" aria-label={tx('Send message')} type="submit" disabled={busy}><Send/></button> : <button className={`assistant-mic ${listening?'is-listening':''}`} aria-label={listening?tx('Listening'):tx('Start voice input')} type="button" onClick={startVoice} disabled={busy}><Mic/></button>}
-      </form>
-      <small className="assistant-disclaimer">{tx('Voice features use your browser and microphone permission. AI responses can be inaccurate.')}</small>
-    </section>
-  </div>;
+
+  const startVoice = () => {
+    const Recognition =
+      (window as Window & { webkitSpeechRecognition?: new () => SpeechRecognitionLike; SpeechRecognition?: new () => SpeechRecognitionLike }).SpeechRecognition ||
+      (window as Window & { webkitSpeechRecognition?: new () => SpeechRecognitionLike }).webkitSpeechRecognition;
+    if (!Recognition) {
+      toast.info(tx('Voice input is not available in this browser. You can type your question instead.'));
+      return;
+    }
+    const recognition = new Recognition();
+    recognition.lang = ({ en: 'en-IN', ta: 'ta-IN', hi: 'hi-IN' }[i18n.language.split('-')[0] as 'en' | 'ta' | 'hi'] || 'en-IN');
+    recognition.onresult = (event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => {
+      const transcript = event.results[0][0].transcript;
+      setInput(transcript);
+      setListening(false);
+      void send(transcript);
+    };
+    recognition.onerror = () => setListening(false);
+    recognition.onend = () => setListening(false);
+    setListening(true);
+    recognition.start();
+  };
+
+  return (
+    <div className="assistant-overlay">
+      <section ref={dialogRef} tabIndex={-1} className="assistant-shell" role="dialog" aria-modal="true" aria-labelledby="assistant-heading">
+        <header className="assistant-topbar">
+          <div className="assistant-brand-meta">
+            <span className="assistant-bot-avatar" aria-hidden="true">
+              <Bot size={20} />
+            </span>
+            <div>
+              <h2 id="assistant-heading">{tx('Daily Utility Assistant')}</h2>
+              <span className="assistant-online-pill">
+                <i aria-hidden="true" /> {tx('Online')}
+              </span>
+            </div>
+          </div>
+          <button type="button" className="assistant-close" aria-label={tx('Close assistant')} onClick={onClose}>
+            <X size={18} />
+          </button>
+        </header>
+
+        <main className="assistant-stage">
+          <div className="assistant-conversation" aria-live="polite">
+            {messages.map((message, index) =>
+              message.from === 'you' ? (
+                <div className="assistant-user-row" key={index}>
+                  <div className="assistant-user-message">{message.text}</div>
+                </div>
+              ) : (
+                <div className="assistant-bot-row" key={index}>
+                  <span className="assistant-msg-avatar" aria-hidden="true">
+                    <Bot size={15} />
+                  </span>
+                  <div className="assistant-bot-stack">
+                    <article className="assistant-reply-card">
+                      <p>{message.text}</p>
+                      {message.actions && message.actions.length > 0 && (
+                        <div className="assistant-action-links">
+                          {message.actions.map((action) => (
+                            <button key={action.path + action.label} type="button" className="assistant-action-btn" onClick={() => openPath(action.path)}>
+                              {action.label} <ArrowRight size={13} />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {index > 0 && (
+                        <button type="button" className="assistant-listen-btn" aria-label={tx('Read response aloud')} onClick={() => speak(message.text)}>
+                          <Volume2 size={13} /> {tx('Listen')}
+                        </button>
+                      )}
+                    </article>
+                    {message.quickReplies && message.quickReplies.length > 0 && (
+                      <div className="assistant-quick-replies" role="group" aria-label={tx('Quick options')}>
+                        {message.quickReplies.map((option) => (
+                          <button key={option} type="button" disabled={busy} onClick={() => void send(option)}>
+                            {option}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ),
+            )}
+            {busy && (
+              <div className="assistant-bot-row" role="status">
+                <span className="assistant-msg-avatar" aria-hidden="true">
+                  <Bot size={15} />
+                </span>
+                <article className="assistant-reply-card assistant-thinking">
+                  <span className="assistant-typing-dots" aria-label={tx('Typing…')}>
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                </article>
+              </div>
+            )}
+            <div ref={messagesEndRef} />
+          </div>
+        </main>
+
+        <form
+          className="assistant-composer"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void send();
+          }}
+        >
+          <input
+            aria-label={tx('Ask anything')}
+            placeholder={tx('Type your question…')}
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+            disabled={busy}
+          />
+          <button
+            type="button"
+            className={`assistant-mic ${listening ? 'is-listening' : ''}`}
+            aria-label={listening ? tx('Listening') : tx('Start voice input')}
+            onClick={startVoice}
+            disabled={busy}
+          >
+            <Mic size={17} />
+          </button>
+          <button className="assistant-send" aria-label={tx('Send message')} type="submit" disabled={busy || !input.trim()}>
+            <ArrowRight size={17} />
+          </button>
+        </form>
+      </section>
+    </div>
+  );
 }
 
 function OtpCodeBoxes({ value, onChange, disabled = false }: { value: string; onChange: (next: string) => void; disabled?: boolean }) {

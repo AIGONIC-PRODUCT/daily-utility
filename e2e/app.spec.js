@@ -610,7 +610,8 @@ test('support assistant responds, plays speech, and handles unsupported voice in
   await page.goto('/');
   await page.locator('.support-fab').click();
   await expect(page.getByRole('dialog')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'How may I assist you today?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Daily Utility Assistant' })).toBeVisible();
+  await expect(page.getByText('Online')).toBeVisible();
   await page.getByRole('button', { name: 'Start voice input' }).click();
   await page.getByRole('textbox', { name: 'Ask anything' }).fill('Where are my bookings?');
   await page.getByRole('button', { name: 'Send message' }).click();
@@ -1787,7 +1788,8 @@ test('customer homepage removes promotional offers, around-you sections, and ser
   await expect(page.locator('.floating-subcategories')).toHaveCount(0);
   await expect(page.locator('.floating-sub-pill')).toHaveCount(0);
   await expect(page.locator('.floating-categories-band').getByText('Pipe Leakage')).toHaveCount(0);
-  await page.locator('.category-circle').first().hover();
+  await page.locator('.category-circle').nth(1).focus();
+  await expect(page.locator('.category-circle').nth(1)).toHaveClass(/is-selected/);
   await expect(page.locator('.floating-subcategories')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /View all services/ })).toBeVisible();
 
@@ -1846,4 +1848,108 @@ test('public share tracking deep link displays read-only live status without req
   await expect(page.getByText('RS Puram, Coimbatore')).toBeVisible();
   await expect(page.getByText('Professional location')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Cancel booking' })).toHaveCount(0);
+});
+
+test('Help opens redesigned Daily Utility Chatbot with quick options, live DB answers, translations, and removes AI Photo Issue Detection', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('worker-connect.access-token', 'customer-demo-token'));
+  await page.route('**/api/auth/me', async (route) => route.fulfill({
+    json: { id: 'customer-1', name: 'Asha', role: 'customer', mobile: '+919876543210' },
+  }));
+  await page.route('**/api/ai/chat', async (route) => {
+    const body = route.request().postDataJSON();
+    const msg = String(body?.message || '');
+    if (/plumbing/i.test(msg)) {
+      return route.fulfill({
+        json: {
+          reply: 'Here is what we currently offer under Plumbing:\n\nSubcategories: Drainage, Pipe Leakage, Tap & Faucet',
+          quick_replies: ['How to Book', 'Service Categories'],
+          actions: [{ label: 'Open Plumbing', path: '/services?category=Plumbing' }],
+          ai_used: false,
+        },
+      });
+    }
+    if (/price|ac service/i.test(msg)) {
+      return route.fulfill({
+        json: {
+          reply: 'Here are the current service prices from our catalogue:\n• AC Service & Gas Check (AC & Appliances): ₹799',
+          quick_replies: ['How to Book'],
+          actions: [{ label: 'View AC & Appliances', path: '/services?category=AC%20%26%20Appliances' }],
+          ai_used: false,
+        },
+      });
+    }
+    if (/track|booking status/i.test(msg)) {
+      return route.fulfill({
+        json: {
+          reply: 'Your latest booking WC-ALPHA-1 (Pipe & Faucet Fix) is currently accepted.',
+          actions: [{ label: 'Open WC-ALPHA-1', path: '/booking/booking-1' }],
+          ai_used: false,
+        },
+      });
+    }
+    if (/contact support/i.test(msg)) {
+      return route.fulfill({
+        json: {
+          reply: 'You can reach Daily Utility support directly from any booking via Report Issue / Raise Dispute.',
+          actions: [{ label: 'Open My Bookings', path: '/bookings' }],
+          ai_used: false,
+        },
+      });
+    }
+    return route.fulfill({
+      json: {
+        reply: 'We offer several home services. Which category are you interested in?\n\n• AC & Appliances\n• Home cleaning\n• Electrical\n• Plumbing',
+        quick_replies: ['Plumbing', 'AC & Appliances', 'Contact Support'],
+        actions: [{ label: 'Browse All Services', path: '/services' }],
+        ai_used: false,
+      },
+    });
+  });
+
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Detect service from photo' })).toHaveCount(0);
+  await expect(page.getByText('AI Photo Issue Detection')).toHaveCount(0);
+
+  await page.locator('.support-fab').click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Daily Utility Assistant' })).toBeVisible();
+  await expect(dialog.getByText('Online')).toBeVisible();
+  await expect(dialog.getByText(/Hello! Welcome to Daily Utility\./)).toBeVisible();
+  for (const label of [
+    'Find a Service',
+    'Service Categories',
+    'Pricing Information',
+    'How to Book',
+    'Track My Booking',
+    'Payment & Invoice',
+    'Contact Support',
+  ]) {
+    await expect(dialog.getByRole('button', { name: label })).toBeVisible();
+  }
+
+  await dialog.getByRole('button', { name: 'Service Categories' }).click();
+  await expect(dialog.getByText(/Which category are you interested in\?/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Plumbing', exact: true }).click();
+  await expect(dialog.getByText(/Drainage, Pipe Leakage, Tap & Faucet/)).toBeVisible();
+
+  await dialog.getByRole('textbox', { name: 'Ask anything' }).fill('What is the price for AC service?');
+  await dialog.getByRole('button', { name: 'Send message' }).click();
+  await expect(dialog.getByText(/₹799/)).toBeVisible();
+
+  await dialog.getByRole('textbox', { name: 'Ask anything' }).fill('What is my booking status?');
+  await dialog.getByRole('button', { name: 'Send message' }).click();
+  await expect(dialog.getByText(/Your latest booking WC-ALPHA-1/)).toBeVisible();
+  await expect(dialog.getByRole('button', { name: /Open WC-ALPHA-1/ })).toBeVisible();
+
+  await dialog.getByRole('textbox', { name: 'Ask anything' }).fill('Contact Support');
+  await dialog.getByRole('button', { name: 'Send message' }).click();
+  await dialog.getByRole('button', { name: /Open My Bookings/ }).click();
+  await expect(page).toHaveURL(/\/bookings$/);
+
+  await page.getByLabel(/Language|மொழி|भाषा/).selectOption('ta');
+  await page.locator('.support-fab').click();
+  await expect(page.getByRole('heading', { name: 'Daily Utility உதவியாளர்' })).toBeVisible();
+  await expect(page.getByText(/வணக்கம்! Daily Utility-க்கு வரவேற்கிறோம்\./)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'சேவையைத் தேடு' })).toBeVisible();
 });

@@ -32,7 +32,6 @@ body {
   min-height: 100vh;
   background: var(--color-canvas);
   color: var(--color-navy);
-  transition: background-color 240ms ease, color 240ms ease;
 }
 
 button,
@@ -91,10 +90,9 @@ select option {
   min-height: 100vh;
   background: var(--color-canvas);
   color: var(--color-navy);
-  transition: background-color 240ms ease, color 240ms ease;
 }
 
-/* Theme-aware transitions across surfaces and controls */
+/* Hover and focus transitions across surfaces and controls (keep theme bg/color instant for WCAG contrast) */
 .sidebar,
 .topbar,
 .bottom-nav,
@@ -132,8 +130,6 @@ select option {
 .availability,
 .theme-toggle {
   transition:
-    background-color 240ms ease,
-    color 240ms ease,
     border-color 240ms ease,
     box-shadow 240ms ease;
 }
@@ -343,7 +339,7 @@ select option {
   font-size: 14px;
   position: relative;
   border: 1px solid transparent;
-  transition: transform 0.2s, opacity 0.2s, background-color 220ms ease, color 220ms ease, border-color 220ms ease;
+  transition: transform 0.2s, opacity 0.2s, border-color 220ms ease;
 }
 
 .nav-link:hover,
@@ -502,7 +498,7 @@ select option {
   color: var(--color-body);
   cursor: pointer;
   position: relative;
-  transition: transform 0.12s, opacity 0.12s, background-color 200ms ease, color 200ms ease;
+  transition: transform 0.12s, opacity 0.12s;
 }
 
 .icon-button:hover {
@@ -535,7 +531,7 @@ select option {
   font-size: 12px;
   cursor: pointer;
   position: relative;
-  transition: border-color 180ms ease, box-shadow 180ms ease, color 180ms ease, background-color 180ms ease;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
 .location-chip span {
@@ -4856,47 +4852,6 @@ html[data-theme="dark"] .floating-categories-band {
   border-radius: 14px;
   background: var(--color-surface-alt);
   border: 1px solid var(--color-border-soft);
-}
-
-.ai-image-detector {
-  display: grid;
-  gap: 14px;
-}
-
-.detector-intro {
-  margin: 0;
-  font-size: 13px;
-  color: var(--color-body);
-}
-
-.detector-preview img {
-  max-height: 200px;
-  border-radius: 14px;
-  object-fit: cover;
-  border: 1px solid var(--color-border);
-}
-
-.detector-result {
-  display: grid;
-  gap: 10px;
-}
-
-.detector-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  width: max-content;
-  padding: 5px 12px;
-  border-radius: 999px;
-  background: var(--color-mint);
-  color: var(--color-primary-deep);
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.detector-disclaimer {
-  color: var(--color-muted);
-  font-size: 11px;
 }
 
 .cart-items-list {

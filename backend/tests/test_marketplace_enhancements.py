@@ -8,7 +8,7 @@ from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from app.ai import detect_service_from_image, search_services
+from app.ai import search_services
 from app.core.config import settings
 from app.core.dependencies import get_db
 from app.db.session import Base
@@ -76,12 +76,10 @@ class MarketplaceEnhancementsTests(unittest.TestCase):
         self.assertTrue(any("Pipe" in item["name"] or "Plumb" in item["category"] for item in res["results"]))
         self.assertIsNotNone(res["price_estimate"])
 
-    def test_ai_image_detection_returns_advisory_suggestion(self):
-        fake_jpg = b"\xff\xd8\xff\xe0" + b"0" * 32
-        res = detect_service_from_image(self.db, fake_jpg, "kitchen_pipe_leak.jpg", "image/jpeg", "Water dripping under kitchen sink")
-        self.assertEqual(res["suggested_category"], "Plumbing")
-        self.assertIn("not guaranteed", res["disclaimer"].lower())
-        self.assertGreater(len(res["matching_services"]), 0)
+    def test_ai_image_detection_endpoint_is_removed(self):
+        with TestClient(app) as client:
+            res = client.post("/api/ai/detect-service")
+            self.assertIn(res.status_code, {404, 405})
 
     def test_multi_service_batch_booking_and_otp_completion_and_payouts(self):
         plumbing = self.db.scalar(select(Service).where(Service.worker_category == "Plumbing"))
