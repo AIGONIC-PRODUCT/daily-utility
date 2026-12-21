@@ -48,17 +48,17 @@ export function setAccessToken(token: string): void {
   else localStorage.removeItem(TOKEN_KEY);
 }
 
-type ApiOptions = { method?: string; body?: unknown; token?: string; headers?: HeadersInit };
+type ApiOptions = { method?: string; body?: unknown; token?: string; headers?: HeadersInit; skipAuth?: boolean };
 
-export async function api<T>(path: string, { method = 'GET', body, token, headers = {} }: ApiOptions = {}): Promise<T> {
+export async function api<T>(path: string, { method = 'GET', body, token, headers = {}, skipAuth = false }: ApiOptions = {}): Promise<T> {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const accessToken = normalizeToken(token) || getAccessToken();
+  const accessToken = skipAuth ? '' : (normalizeToken(token) || getAccessToken());
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
   let response: Response;
   try {
     response = await fetch(`${API_URL}${normalizedPath}`, {
       method,
-      credentials: 'include',
+      credentials: skipAuth ? 'omit' : 'include',
       headers: {
         ...(!isForm && body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
@@ -82,7 +82,8 @@ export async function api<T>(path: string, { method = 'GET', body, token, header
       : rawDetail;
     const message = typeof rawMessage === 'string' && rawMessage.trim() ? rawMessage : `Request failed (${response.status})`;
     if (
-      response.status === 401
+      !skipAuth
+      && response.status === 401
       && !/^\/auth\/(login|admin\/login|register|otp|me)/.test(normalizedPath)
     ) {
       unauthorizedListeners.forEach((listener) => listener({ path: normalizedPath, hadToken: Boolean(accessToken), detail: message }));

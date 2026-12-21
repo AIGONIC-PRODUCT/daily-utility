@@ -1,0 +1,27 @@
+{
+  "name": "worker-connect-monorepo",
+  "private": true,
+  "version": "1.0.0",
+  "workspaces": [
+    "frontend",
+    "frontend/mobile"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=@worker-connect/web",
+    "build": "npm run build --workspace=@worker-connect/web",
+    "preview": "npm run preview --workspace=@worker-connect/web",
+    "mobile": "npm run start --workspace=@worker-connect/mobile",
+    "android:sync": "npm run build && npx cap sync android",
+    "android:release": "npm run android:sync && (cd android && JAVA_HOME=\"$([ -d /usr/lib/jvm/java-21-openjdk-amd64 ] && echo /usr/lib/jvm/java-21-openjdk-amd64 || echo \"$JAVA_HOME\")\" ./gradlew assembleRelease bundleRelease)",
+    "test:e2e": "npm run build --workspace=@worker-connect/web && playwright test"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.66.0"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/cli": "^9.2.0",
+    "@capacitor/core": "^9.2.0"
+  }
+}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { MapPin } from 'lucide-react';
 import { API_URL, getAccessToken } from '../../services/api';
+import { tx } from '../../i18n';
 
 type Coordinates = { latitude: number; longitude: number; distance_km?: number | null; eta_minutes?: number | null; updated_at?: string } | null;
 
@@ -83,13 +84,13 @@ export function BookingLocationMap({ bookingId, status, initialLocation, destina
     ? `https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`
     : `https://www.openstreetmap.org/?mlat=${latitude}&mlon=${longitude}#map=16/${latitude}/${longitude}`;
 
-  return <section className="booking-map" aria-label="Professional location map">
-    <h2><MapPin size={18} /> Professional location {location.distance_km != null && <span className="status">{location.distance_km} km · ~{location.eta_minutes ?? 10} min ETA</span>}</h2>
+  return <section className="booking-map" aria-label={tx('Professional location map')}>
+    <h2><MapPin size={18} /> {tx('Professional location')} {location.distance_km != null && <span className="status">{location.distance_km} km · ~{location.eta_minutes ?? 10} {tx('min ETA')}</span>}</h2>
     <iframe title={`${googleEmbedEnabled ? 'Google Maps' : 'OpenStreetMap'} showing the professional's shared location`} src={embedUrl} loading="lazy" referrerPolicy="no-referrer" />
-    <p>Location is shared by the assigned professional during an active booking. Map tiles are provided by {googleEmbedEnabled ? 'Google Maps' : 'OpenStreetMap'}.</p>
-    <a href={openMapUrl} target="_blank" rel="noreferrer">{googleSelected && destinationAddress ? 'Open directions and ETA in Google Maps' : 'Open map in a new tab'}</a>
-    {googleSelected && destinationAddress && <small>Opening directions sends the booking address and shared location to Google Maps.</small>}
+    <p>{tx('Location is shared by the assigned professional during an active booking.')} {tx('Map tiles are provided by')} {googleEmbedEnabled ? 'Google Maps' : 'OpenStreetMap'}.</p>
+    <a href={openMapUrl} target="_blank" rel="noreferrer">{googleSelected && destinationAddress ? tx('Open directions and ETA in Google Maps') : tx('Open map in a new tab')}</a>
+    {googleSelected && destinationAddress && <small>{tx('Opening directions sends the booking destination area and shared location to Google Maps.')}</small>}
     {googleSelected && !googleKey && <small>Google map embedding needs a domain-restricted VITE_GOOGLE_MAPS_EMBED_API_KEY; directions can still open in Google Maps.</small>}
-    {location.updated_at && <small>Last updated {new Date(location.updated_at).toLocaleString()}</small>}
+    {location.updated_at && <small>{tx('Last updated')} {new Date(location.updated_at).toLocaleString()}</small>}
   </section>;
 }

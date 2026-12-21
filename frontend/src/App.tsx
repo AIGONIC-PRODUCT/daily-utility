@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion } from 'framer-motion';
 import { Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Activity, ArrowDown, ArrowLeft, ArrowRight, Bell, BriefcaseBusiness, CalendarDays, Camera, Check, ChevronRight, Clock3, Copy, CreditCard, Eye, FileText, Headphones, Heart, Home, LogOut, MapPin, MessageSquare, Mic, Moon, MoreHorizontal, Phone, Plus, RefreshCw, RotateCw, Search, Send, Settings, Share2, ShieldCheck, ShoppingBag, Sparkles, Star, Trash2, Upload, UserRound, Users, Volume2, Wrench, X } from 'lucide-react';
+import { AlertTriangle, Activity, ArrowDown, ArrowLeft, ArrowRight, Bell, BriefcaseBusiness, CalendarDays, Camera, Check, ChevronRight, Clock3, CreditCard, Eye, FileText, Headphones, Heart, Home, LogOut, MapPin, MessageSquare, Mic, Moon, MoreHorizontal, Phone, Plus, RefreshCw, Search, Send, Settings, Share2, ShieldCheck, ShoppingBag, Sparkles, Star, Upload, UserRound, Users, Volume2, Wrench, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import { API_URL, ApiError, TOKEN_KEY, api, download, getAccessToken, getCurrentCoordinates, isUnauthorizedError, reverseGeocodeAddress, setAccessToken, subscribeUnauthorized } from './services/api';
@@ -43,7 +43,6 @@ const MultiServiceCartSheet = lazy(() => import('./components/organisms/MultiSer
 const WorkerExtrasPanel = lazy(() => import('./components/organisms/WorkerExtrasPanel').then((module) => ({ default: module.WorkerExtrasPanel })));
 const BookingEnhancements = lazy(() => import('./components/organisms/BookingEnhancements').then((module) => ({ default: module.BookingEnhancements })));
 const AgencyAdminExtras = lazy(() => import('./components/organisms/AgencyAdminWorkspace').then((module) => ({ default: module.AgencyAdminExtras })));
-const SharedTrackingPage = lazy(() => import('./components/organisms/SharedTrackingPage').then((module) => ({ default: module.SharedTrackingPage })));
 
 const photo = (name: string) => new URL(`./assets/figma/${name}`, import.meta.url).href;
 const money = (amount: number) => `₹${amount.toLocaleString('en-IN')}`;
@@ -185,30 +184,12 @@ function App() {
     document.title = segment ? `${titleCase(segment)} | Daily Utility` : 'Daily Utility';
   }, [location.pathname]);
   const isAuth = ['/login', '/register', '/onboarding', '/forgot-password', '/admin/login'].includes(location.pathname);
-  const isTrackPage = location.pathname.startsWith('/track/');
-  const isHomePage = location.pathname === '/' || !/^\/(services|service\/|jobs|bookings|booking\/|notifications|profile|workers|analytics|admin\/|settings|splash|track\/)/.test(location.pathname);
+  const isHomePage = location.pathname === '/' || !/^\/(services|service\/|jobs|bookings|booking\/|notifications|profile|workers|analytics|admin\/|settings|splash)/.test(location.pathname);
   const isProtectedPath = (pathname: string) => /^\/(bookings|booking\/|jobs|profile|notifications|workers|analytics|admin\/|settings)/.test(pathname);
   useEffect(() => {
-    const onDeepLink = (event: Event) => {
-      const detail = (event as CustomEvent<{ path?: string }>).detail;
-      if (detail?.path && detail.path.startsWith('/track/')) {
-        navigate(detail.path, { replace: true });
-      }
-    };
-    window.addEventListener('dailyutility:deeplink', onDeepLink);
-    const pendingPath = (window as Window & { __DAILY_UTILITY_DEEPLINK__?: string }).__DAILY_UTILITY_DEEPLINK__;
-    if (pendingPath && pendingPath.startsWith('/track/')) {
-      delete (window as Window & { __DAILY_UTILITY_DEEPLINK__?: string }).__DAILY_UTILITY_DEEPLINK__;
-      if (location.pathname !== pendingPath) {
-        navigate(pendingPath, { replace: true });
-      }
-    }
-    return () => window.removeEventListener('dailyutility:deeplink', onDeepLink);
-  }, [location.pathname, navigate]);
-  useEffect(() => {
-    if (isAuth || isTrackPage) return undefined;
+    if (isAuth) return undefined;
     return startLiveLocationTracking();
-  }, [isAuth, isTrackPage]);
+  }, [isAuth]);
   useEffect(() => {
     const token = getAccessToken();
     if (!token) {
@@ -239,7 +220,7 @@ function App() {
       if (hadToken) {
         toast.error(tx('Your session expired. Please sign in again.'));
       }
-      if (!['/login', '/register', '/onboarding', '/forgot-password', '/admin/login'].includes(location.pathname) && !location.pathname.startsWith('/track/')) {
+      if (!['/login', '/register', '/onboarding', '/forgot-password', '/admin/login'].includes(location.pathname)) {
         navigate('/login', { replace: true, state: { from: location.pathname } });
       }
     });
@@ -273,18 +254,9 @@ function App() {
     else navigate(-1);
   };
   if (checking) return <div className="boot"><img src={photo('logo.webp')} alt="" /><span>Daily Utility</span></div>;
-  return <LazyMotion features={domAnimation} strict><div className={`app-frame ${isTrackPage ? 'is-public-track' : ''}`.trim()} inert={chatOpen || undefined}>
+  return <LazyMotion features={domAnimation} strict><div className="app-frame" inert={chatOpen || undefined}>
     {!online && <div className="offline-banner" role="status">{tx('You’re offline. Showing saved service information.')}</div>}
-    {isTrackPage && (
-      <header className="topbar public-track-topbar">
-        <div className="topbar-left">
-          <NavLink className="public-track-brand" to="/"><img src={photo('logo.webp')} alt="" /><span>Daily Utility</span></NavLink>
-          <span className="status">{tx('Live Tracking')}</span>
-        </div>
-        <div className="topbar-actions"><LanguageToggle showToast /><ThemeToggle /></div>
-      </header>
-    )}
-    {!isAuth && !isTrackPage && <>
+    {!isAuth && <>
       <aside className="sidebar" aria-label="Main navigation">
         <div className="brand"><img src={photo('logo.webp')} alt="" /><span>daily<span>utility</span></span></div>
         <p className="nav-caption">{tx('WORKSPACE')}</p>{links.map(({ to, label, icon: Icon }) => <NavLink end={to === '/'} to={to} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`} key={to}><Icon size={19} strokeWidth={1.8} /><span>{tx(label)}</span>{to === '/notifications' && unreadNotificationCount > 0 && <i className="nav-dot" />}</NavLink>)}
@@ -293,12 +265,11 @@ function App() {
       </aside>
       <header className="topbar"><div className="topbar-left">{!isHomePage && <IconButton className="page-back-button" label="Go back" onClick={goBack}><ArrowLeft/></IconButton>}<span className="breadcrumb">{tx(titleCase(location.pathname.split('/')[1] || 'Home'))}</span></div><div className="topbar-actions"><TopLocationChip />{role === 'customer' && <IconButton label="Open multi-service cart" onClick={() => setCartOpen(true)}><ShoppingBag />{cartCount > 0 && <i className="badge-dot" />}</IconButton>}<LanguageToggle showToast /><ThemeToggle /><IconButton label={unreadNotificationCount ? `Open notifications, ${unreadNotificationCount} unread` : 'Open notifications'} onClick={() => navigate('/notifications')}><Bell />{unreadNotificationCount > 0 && <i className="badge-dot" />}</IconButton><button className="top-avatar" onClick={() => navigate('/profile')}><span aria-hidden="true">{initials(user?.name)}</span><span className="sr-only">Open profile</span></button></div></header>
     </>}
-    <main className={`${isAuth ? 'auth-main' : isTrackPage ? 'main-content public-track-main' : 'main-content'}${['/register', '/login'].includes(location.pathname) ? ' is-register-split' : ''}`}>
+    <main className={`${isAuth ? 'auth-main' : 'main-content'}${['/register', '/login'].includes(location.pathname) ? ' is-register-split' : ''}`}>
       <AnimatePresence mode="wait"><m.div key={location.pathname} variants={pageVariants} initial={reduced ? 'reducedInitial' : 'initial'} animate={reduced ? 'reducedAnimate' : 'animate'} exit={reduced ? 'reducedExit' : 'exit'}>
         <Suspense fallback={<div className="screen-stack" role="status" aria-live="polite">{tx('Loading section…')}</div>}>
         <Routes>
           <Route path="/login" element={<Login onLogin={setUser} />} /><Route path="/admin/login" element={<AdminLogin />} /><Route path="/register" element={<Register onLogin={setUser} />} />
-          <Route path="/track/:token" element={<SharedTrackingPage />} />
           <Route path="/splash" element={<SplashScreen logo={photo('logo.webp')} />} /><Route path="/onboarding" element={<Onboarding />} /><Route path="/forgot-password" element={<Navigate to="/login" replace />} />
           <Route path="/" element={user?.role === 'agency' ? <AgencyDashboard /> : user?.role === 'worker' ? <WorkerDashboard user={user} /> : <HomeScreen onOpenDetector={() => setDetectorOpen(true)} />} />
           <Route path="/services" element={<Services />} /><Route path="/service/:id" element={<ServiceDetail />} /><Route path="/jobs" element={<WorkerDashboard user={user} />} />
@@ -314,8 +285,8 @@ function App() {
         </Suspense>
       </m.div></AnimatePresence>
     </main>
-    {!isAuth && !isTrackPage && <nav className="bottom-nav" aria-label={tx('Mobile navigation')}>{links.map(({ to, label, icon: Icon }) => <NavLink end={to === '/'} to={to} key={to} className={({ isActive }) => `bottom-link ${isActive ? 'active' : ''}`}><span><Icon size={20} /></span><small>{tx(label)}</small></NavLink>)}</nav>}
-    {!isAuth && !isTrackPage && <button className="support-fab" aria-label={tx('Help')} title={tx('Open voice assistant')} onClick={() => setChatOpen(true)}><Headphones size={20} /><span>{tx('Help')}</span></button>}
+    {!isAuth && <nav className="bottom-nav" aria-label={tx('Mobile navigation')}>{links.map(({ to, label, icon: Icon }) => <NavLink end={to === '/'} to={to} key={to} className={({ isActive }) => `bottom-link ${isActive ? 'active' : ''}`}><span><Icon size={20} /></span><small>{tx(label)}</small></NavLink>)}</nav>}
+    {!isAuth && <button className="support-fab" aria-label={tx('Help')} title={tx('Open voice assistant')} onClick={() => setChatOpen(true)}><Headphones size={20} /><span>{tx('Help')}</span></button>}
     <BottomSheet open={supportOpen} onOpenChange={setSupportOpen} title={tx('Help centre')}><div className="sheet-help"><Headphones /><h3>{tx('Here when you need us')}</h3><p>{tx('Browse booking help, call our support team, or talk to the Daily Utility assistant.')}</p><Button onClick={() => { setSupportOpen(false); setChatOpen(true); }}>{tx('Ask the assistant')}</Button></div></BottomSheet>
     <BottomSheet open={cartOpen} onOpenChange={setCartOpen} title={tx('Multi-service cart')}><Suspense fallback={<p>{tx('Loading cart…')}</p>}><MultiServiceCartSheet onDone={() => setCartOpen(false)} /></Suspense></BottomSheet>
     <BottomSheet open={detectorOpen} onOpenChange={setDetectorOpen} title={tx('AI Photo Issue Detection')}><Suspense fallback={<p>{tx('Loading detector…')}</p>}><AiImageDetector onSelectDone={() => setDetectorOpen(false)} /></Suspense></BottomSheet>
@@ -745,17 +716,6 @@ function BookingDetail() {
   const [messageSignal, setMessageSignal] = useState(0);
   const [chatFocusSignal, setChatFocusSignal] = useState(0);
   const [unreadMessages, setUnreadMessages] = useState(0);
-  const [shareSheetOpen, setShareSheetOpen] = useState(false);
-  const [shareBusy, setShareBusy] = useState(false);
-  const [shareError, setShareError] = useState('');
-  const [shareInfo, setShareInfo] = useState<{
-    booking_code: string;
-    share_token: string | null;
-    share_path: string | null;
-    deep_link_url: string | null;
-    expires_at?: string | null;
-    is_active: boolean;
-  } | null>(null);
   const platformFeeSubmitLockRef = useRef(false);
   const refreshVersionRef = useRef(0);
   const paymentStatusQuery = useQuery({
@@ -971,93 +931,30 @@ function BookingDetail() {
     }
   };
 
-  const ensureShareLink = async (regenerate = false) => {
-    if (!booking) return null;
-    setShareBusy(true);
-    setShareError('');
-    try {
-      const created = await api<{
-        booking_code: string;
-        share_token: string | null;
-        share_path: string | null;
-        deep_link_url: string | null;
-        expires_at?: string | null;
-        is_active: boolean;
-      }>(`/bookings/${encodeURIComponent(booking.id)}/share`, {
-        method: 'POST',
-        body: { regenerate },
-      });
-      setShareInfo(created);
-      if (regenerate) toast.success(tx('A new secure tracking link was generated.'));
-      return created;
-    } catch (cause) {
-      const msg = cause instanceof Error ? cause.message : tx('Could not generate share link.');
-      setShareError(msg);
-      toast.error(msg);
-      return null;
-    } finally {
-      setShareBusy(false);
-    }
-  };
-
   const shareBooking = async () => {
     if (!booking) return;
-    setShareSheetOpen(true);
-    await ensureShareLink(false);
-  };
-
-  const revokeShareLink = async () => {
-    if (!booking) return;
-    setShareBusy(true);
-    setShareError('');
+    const details = [
+      `Daily Utility booking ${booking.code}`,
+      `${tx('Service')}: ${booking.service}`,
+      `${tx('Status')}: ${tx(booking.status.replaceAll('_', ' '))}`,
+      booking.worker ? `${tx('Professional')}: ${booking.worker}` : '',
+      booking.booking_type === 'instant'
+        ? `${tx('Service Time')}: ${tx('NOW')}`
+        : `${tx('Scheduled')}: ${formatScheduledDateLabel(booking.scheduled_at || booking.date, i18n.language)} · ${formatScheduledTimeLabel(booking.scheduled_at || booking.date)}`,
+      `${tx('Address')}: ${booking.address}`,
+    ].filter(Boolean).join('\n');
     try {
-      await api(`/bookings/${encodeURIComponent(booking.id)}/share`, { method: 'DELETE' });
-      setShareInfo((prev) => (prev ? { ...prev, is_active: false, share_token: null, share_path: null } : null));
-      toast.success(tx('Share link revoked. Shared viewers can no longer open it.'));
-    } catch (cause) {
-      const msg = cause instanceof Error ? cause.message : tx('Could not revoke share link.');
-      setShareError(msg);
-      toast.error(msg);
-    } finally {
-      setShareBusy(false);
-    }
-  };
-
-  const shareFullUrl = shareInfo?.is_active && shareInfo.share_path ? `${window.location.origin}${shareInfo.share_path}` : '';
-  const shareMessage = booking && shareFullUrl
-    ? `Track my Daily Utility service booking live!\nBooking ID: ${booking.code}\nTrack here: ${shareFullUrl}`
-    : '';
-
-  const triggerNativeShare = async () => {
-    if (!shareFullUrl) return;
-    try {
-      if (typeof navigator.share === 'function') {
-        await navigator.share({
-          title: tx('Daily Utility Live Tracking'),
-          text: shareMessage,
-          url: shareFullUrl,
-        });
-        toast.success(tx('Booking tracking link shared.'));
+      if (navigator.share) {
+        await navigator.share({ title: tx('Daily Utility booking'), text: details });
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(details);
+        toast.success(tx('Booking details copied to clipboard.'));
       } else {
-        await copyShareLink();
+        throw new Error('Sharing is not available in this browser.');
       }
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === 'AbortError') return;
-      toast.error(cause instanceof Error ? cause.message : tx('Could not open share dialog.'));
-    }
-  };
-
-  const copyShareLink = async () => {
-    if (!shareFullUrl) return;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(shareFullUrl);
-        toast.success(tx('Share link copied to clipboard.'));
-      } else {
-        throw new Error('Clipboard access is unavailable in this browser.');
-      }
-    } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : tx('Could not copy share link.'));
+      toast.error(cause instanceof Error ? cause.message : tx('Could not share booking details.'));
     }
   };
 
@@ -1636,60 +1533,6 @@ function BookingDetail() {
       />
     </Suspense>
     {error && <p role="alert" className="form-error">{error}</p>}
-    <BottomSheet open={shareSheetOpen} onOpenChange={setShareSheetOpen} title={tx('Share Booking')}>
-      <div className="share-booking-sheet">
-        <p className="share-sheet-subtitle">{tx('Share a read-only live tracking link. Recipients cannot see OTPs, phone numbers, payments, or invoices.')}</p>
-        {shareBusy && !shareFullUrl && <p role="status">{tx('Generating secure share link…')}</p>}
-        {shareError && <p role="alert" className="form-error">{shareError}</p>}
-        {shareFullUrl ? (
-          <>
-            <div className="share-link-box">
-              <input readOnly aria-label={tx('Shareable tracking link')} value={shareFullUrl} onFocus={(e) => e.currentTarget.select()} />
-              <Button type="button" kind="secondary" onClick={() => void copyShareLink()}>
-                <Copy size={15} /> {tx('Copy Link')}
-              </Button>
-            </div>
-            <pre className="share-message-preview">{shareMessage}</pre>
-            <div className="share-channel-actions">
-              {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
-                <Button type="button" onClick={() => void triggerNativeShare()}>
-                  <Share2 size={15} /> {tx('Share')}
-                </Button>
-              )}
-              <a className="button button-secondary" href={`https://wa.me/?text=${encodeURIComponent(shareMessage)}`} target="_blank" rel="noreferrer">
-                {tx('WhatsApp')}
-              </a>
-              <a className="button button-secondary" href={`sms:?body=${encodeURIComponent(shareMessage)}`}>
-                {tx('SMS')}
-              </a>
-              <a className="button button-secondary" href={`mailto:?subject=${encodeURIComponent(`Daily Utility Booking ${booking.code}`)}&body=${encodeURIComponent(shareMessage)}`}>
-                {tx('Email')}
-              </a>
-            </div>
-            {shareInfo?.expires_at && (
-              <small className="share-expiry-note">
-                {tx('Valid until')}: {new Date(shareInfo.expires_at).toLocaleString()}
-              </small>
-            )}
-            <div className="share-manage-actions">
-              <Button type="button" kind="secondary" disabled={shareBusy} onClick={() => void ensureShareLink(true)}>
-                <RotateCw size={14} /> {tx('Regenerate Link')}
-              </Button>
-              <Button type="button" kind="quiet" disabled={shareBusy} onClick={() => void revokeShareLink()}>
-                <Trash2 size={14} /> {tx('Revoke Link')}
-              </Button>
-            </div>
-          </>
-        ) : !shareBusy && (
-          <div className="share-revoked-box">
-            <p>{tx('Sharing is currently disabled for this booking.')}</p>
-            <Button type="button" disabled={shareBusy} onClick={() => void ensureShareLink(true)}>
-              {tx('Generate New Link')}
-            </Button>
-          </div>
-        )}
-      </div>
-    </BottomSheet>
   </div>;
 }
 

@@ -1,0 +1,65 @@
+services:
+  api:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://postgres:${POSTGRES_PASSWORD:-YOUR_POSTGRES_PASSWORD}@${POSTGRES_HOST:-host.docker.internal}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-wrkconnect}}
+      JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-this-before-deployment}
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
+      OTP_DEV_MODE: ${OTP_DEV_MODE:-true}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@workerconnect.local}
+      ADMIN_MOBILE: ${ADMIN_MOBILE:-+919999999999}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-ChangeMe123!}
+      SEED_TEST_ACCOUNTS: ${SEED_TEST_ACCOUNTS:-true}
+      TEST_CUSTOMER_NAME: ${TEST_CUSTOMER_NAME:-Priya Sundaram}
+      TEST_CUSTOMER_EMAIL: ${TEST_CUSTOMER_EMAIL:-customer.test@workerconnect.local}
+      TEST_CUSTOMER_MOBILE: ${TEST_CUSTOMER_MOBILE:-+919999999991}
+      TEST_CUSTOMER_PASSWORD: ${TEST_CUSTOMER_PASSWORD:-CustomerTest123!}
+      TEST_WORKER_NAME: ${TEST_WORKER_NAME:-Ramesh S.}
+      TEST_WORKER_EMAIL: ${TEST_WORKER_EMAIL:-worker.test@workerconnect.local}
+      TEST_WORKER_MOBILE: ${TEST_WORKER_MOBILE:-+919999999992}
+      TEST_WORKER_PASSWORD: ${TEST_WORKER_PASSWORD:-WorkerTest123!}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8080,http://127.0.0.1:8080}
+      UPLOAD_DIR: /app/uploads
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM: ${TWILIO_FROM:-}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+      RAZORPAY_LIVE_PAYMENTS_ENABLED: ${RAZORPAY_LIVE_PAYMENTS_ENABLED:-false}
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-45}
+      AI_TEMPERATURE: ${AI_TEMPERATURE:-0.2}
+    ports:
+      - "${API_PORT:-8001}:8000"
+    volumes:
+      - worker_connect_uploads:/app/uploads
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  web:
+    build:
+      context: .
+      dockerfile: ./frontend/Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-/api}
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  worker_connect_uploads:
