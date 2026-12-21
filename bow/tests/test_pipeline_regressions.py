@@ -15,6 +15,8 @@ BOW_DIR = WORKSPACE / "bow"
 sys.path.insert(0, str(BOW_DIR))
 
 from config import settings as bow_settings  # noqa: E402
+from config.llm import GeminiLiveChatModel, _convert_messages, get_gemini_llm, is_live_model  # noqa: E402
+from features.agent.context import build_mcp_tools  # noqa: E402
 from features.agent.dependencies import get_agent_service  # noqa: E402
 from features.agent.graph import trim_message_window  # noqa: E402
 from features.agent.schemas import AgentChatRequest, AgentConfirmRequest  # noqa: E402
@@ -193,6 +195,72 @@ async def run_regressions() -> None:
         finally:
             bow_main.app.dependency_overrides.clear()
         print("[PASS] WebSocket /agent/ws rejects invalid auth, handles bad payloads, and cancels slow turns on barge_in")
+
+    # 4. GeminiLiveChatModel routing, message conversion, and Live WebSocket tool/text parsing
+        assert is_live_model("gemini-4-live") is True
+        assert is_live_model("gemini-2.5-flash") is False
+        live_llm = get_gemini_llm(model="gemini-4-live")
+        assert isinstance(live_llm, GeminiLiveChatModel)
+        tools = build_mcp_tools("tok")
+        bound_live = live_llm.bind_tools(tools)
+        assert len(bound_live._tools) == len(tools)
+
+        sys_inst, turns = _convert_messages([
+            AIMessage(content="", tool_calls=[{"id": "c1", "name": "list_my_bookings", "args": {}}]),
+            ToolMessage(content='[{"id": "b1"}]', tool_call_id="c1", name="list_my_bookings"),
+        ])
+        assert sys_inst is None and len(turns) == 2
+        assert turns[0].role == "model" and turns[0].parts[0].function_call.name == "list_my_bookings"
+        assert turns[1].role == "user" and turns[1].parts[0].function_response.response == {"result": [{"id": "b1"}]}
+
+        from types import SimpleNamespace
+
+        class FakeSession:
+            def __init__(self, msgs):
+                self._msgs = msgs
+                self.sent = []
+
+            async def send_client_content(self, *, turns, turn_complete):
+                self.sent.append((turns, turn_complete))
+
+            async def receive(self):
+                for m in self._msgs:
+                    yield m
+
+        class FakeConnectCM:
+            def __init__(self, session):
+                self._session = session
+
+            async def __aenter__(self):
+                return self._session
+
+            async def __aexit__(self, *_args):
+                return False
+
+        fake_tool_msg = SimpleNamespace(
+            tool_call=SimpleNamespace(function_calls=[SimpleNamespace(id="fc1", name="plan_booking_context", args={"query": "plumber"})]),
+            server_content=None,
+            go_away=None,
+        )
+        fake_text_msg = SimpleNamespace(
+            tool_call=None,
+            server_content=SimpleNamespace(
+                model_turn=None,
+                output_transcription=SimpleNamespace(text="I found a plumbing service for you."),
+                turn_complete=True,
+            ),
+            go_away=None,
+        )
+        for expected_kind, fake_msg in (("tool", fake_tool_msg), ("text", fake_text_msg)):
+            sess = FakeSession([fake_msg])
+            fake_client = SimpleNamespace(aio=SimpleNamespace(live=SimpleNamespace(connect=lambda **_kw: FakeConnectCM(sess))))
+            with patch("config.llm.genai.Client", return_value=fake_client):
+                out = await bound_live.ainvoke([HumanMessage(content="Book a plumber")])
+                if expected_kind == "tool":
+                    assert out.tool_calls and out.tool_calls[0]["name"] == "plan_booking_context"
+                else:
+                    assert out.content == "I found a plumbing service for you."
+        print("[PASS] GeminiLiveChatModel bidiGenerateContent conversion and tool/text turns verified")
     finally:
         bow_settings.service_auth_secret = orig_secret
         with SessionLocal() as db:

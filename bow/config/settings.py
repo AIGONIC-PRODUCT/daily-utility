@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     # LLM / Gemini
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
-    llm_timeout_seconds: float = 25.0
+    llm_timeout_seconds: float = 35.0
 
     # LangSmith / LangChain Tracing
     langchain_tracing_v2: bool = False

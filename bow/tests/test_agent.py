@@ -339,9 +339,10 @@ async def run_agent_tests() -> None:
                 token_a,
             )
             assert real_urg.sentiment == "urgent" and real_urg.spoken_text
+            assert real_urg.status in {"completed", "awaiting_confirmation", "degraded"}
             assert real_urg.ui_card and real_urg.ui_card.type == "services" and len(real_urg.ui_card.items) >= 1
             scoped_threads.append(f"{uid_a}:{real_urg.thread_id}")
-            print(f"[PASS] Real AgentService degraded gracefully with MCP service cards (model={real_urg.model})")
+            print(f"[PASS] Real AgentService handled urgent request via Live WebSocket (status={real_urg.status}, model={real_urg.model})")
         finally:
             await real_service.shutdown()
 
