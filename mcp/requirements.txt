@@ -1,0 +1,11 @@
+fastapi
+fastmcp
+langgraph
+langchain
+langgraph-checkpoint-postgres
+langchain-google-genai
+logfire[fastapi,sqlalchemy,httpx]
+sqlalchemy>=2.0,<2.1
+psycopg[binary,pool]
+pydantic-settings
+python-dotenv

@@ -171,7 +171,7 @@ async def run_all_tests() -> None:
         # Start Backend on test port pointing at test BOW port
         backend_proc = start_process(
             BACKEND_DIR,
-            [str(BACKEND_DIR / ".venv/bin/uvicorn"), "app.main:app", "--host", "127.0.0.1", "--port", str(BACKEND_PORT)],
+            [str(BACKEND_DIR / ".venv/bin/python"), "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(BACKEND_PORT)],
             {"LOGFIRE_SEND_TO_LOGFIRE": "false", "BOW_URL": BOW_URL},
         )
         wait_for_http(f"{BACKEND_URL}/api/health")
@@ -179,7 +179,7 @@ async def run_all_tests() -> None:
         # Start BOW while MCP is DOWN first -> test graceful startup & degradation
         bow_proc = start_process(
             BOW_DIR,
-            [str(BOW_DIR / ".venv/bin/uvicorn"), "main:app", "--host", "127.0.0.1", "--port", str(BOW_PORT)],
+            [str(BOW_DIR / ".venv/bin/python"), "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(BOW_PORT)],
             {
                 "BACKEND_URL": BACKEND_URL,
                 "MCP_SERVER_URL": MCP_URL,
@@ -211,7 +211,7 @@ async def run_all_tests() -> None:
         # Start MCP server on test port
         mcp_proc = start_process(
             MCP_DIR,
-            [str(MCP_DIR / ".venv/bin/uvicorn"), "main:app", "--host", "127.0.0.1", "--port", str(MCP_PORT)],
+            [str(MCP_DIR / ".venv/bin/python"), "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(MCP_PORT)],
             {
                 "BACKEND_URL": BACKEND_URL,
                 "MCP_HOST": "127.0.0.1",
@@ -374,7 +374,7 @@ async def run_all_tests() -> None:
         stop_process(mcp_proc)
         mcp_proc = start_process(
             MCP_DIR,
-            [str(MCP_DIR / ".venv/bin/uvicorn"), "main:app", "--host", "127.0.0.1", "--port", str(MCP_PORT)],
+            [str(MCP_DIR / ".venv/bin/python"), "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(MCP_PORT)],
             {
                 "BACKEND_URL": BACKEND_URL,
                 "MCP_HOST": "127.0.0.1",

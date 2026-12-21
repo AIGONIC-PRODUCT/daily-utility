@@ -13,11 +13,11 @@ from sqlalchemy.orm import Session
 from app.ai import search_services, support_reply
 from app.core.config import settings
 from app.core.dependencies import get_current_user, get_db, get_optional_user, require_roles
-from app.core.security import create_access_token, hash_password, new_otp, otp_hash, verify_otp_hash, verify_password, decode_access_token
+from app.core.security import create_access_token, create_backend_to_bow_service_token, create_mcp_token, hash_password, new_otp, otp_hash, verify_otp_hash, verify_password, decode_access_token
 from app.db.session import Base, SessionLocal, engine
 from app.models import (
-    AdminAuditLog, Booking, BookingEvent, BookingLocation, BookingOffer, ChargeRequest,
-    Invoice, Notification, OtpCode, PaymentOrder, PaymentRefund, PaymentWebhookEvent,
+    AdminAuditLog, AgentPendingAction, AgentUserMemory, Booking, BookingEvent, BookingLocation, BookingOffer, ChargeRequest,
+    IdempotencyRecord, Invoice, Notification, OtpCode, PaymentOrder, PaymentRefund, PaymentWebhookEvent,
     Review, SavedAddress, Service, User, WorkerDocument, WorkerProfile,
     WorkerProfileLocation, WorkerServiceCategory, now_utc,
 )
@@ -67,7 +67,7 @@ def _users_data(users: list[User], db: Session) -> list[dict]:
     for user in users:
         data = {
             "id": user.id, "name": user.name, "email": user.email, "mobile": user.mobile,
-            "role": user.role, "is_verified": user.is_verified, "created_at": user.created_at,
+            "role": user.role, "organization_id": user.organization_id, "is_verified": user.is_verified, "created_at": user.created_at,
         }
         profile = profiles.get(user.id)
         if profile:
@@ -87,7 +87,7 @@ def _user_data(user: User, db: Session) -> dict:
     return _users_data([user], db)[0]
 
 def _token_response(user: User, db: Session) -> dict:
-    return {"access_token": create_access_token(user.id, user.role), "token_type": "bearer", "user": _user_data(user, db)}
+    return {"access_token": create_access_token(user.id, user.role, organization_id=user.organization_id), "token_type": "bearer", "user": _user_data(user, db)}
 
 def _notify(db: Session, user_id: str | None, title: str, message: str, kind: str, booking_id: str | None = None) -> None:
     if user_id:
@@ -102,19 +102,22 @@ def _get_booking(db: Session, booking_id: str, user: User | None = None) -> Book
         booking = db.scalar(select(Booking).where(Booking.code == booking_id))
     if not booking:
         raise HTTPException(status_code=404, detail="Booking not found")
-    if user and user.role != "agency" and user.id not in {booking.customer_id, booking.worker_id}:
-        offer = db.scalar(
-            select(BookingOffer.id)
-            .join(WorkerProfile, WorkerProfile.user_id == BookingOffer.worker_id)
-            .where(
-                BookingOffer.booking_id == booking.id,
-                BookingOffer.worker_id == user.id,
-                BookingOffer.status == "pending",
-                WorkerProfile.is_available.is_(True),
-            )
-        ) if user.role == "worker" else None
-        if not offer:
+    if user:
+        if user.organization_id and booking.organization_id != user.organization_id:
             raise HTTPException(status_code=404, detail="Booking not found")
+        if user.role != "agency" and user.id not in {booking.customer_id, booking.worker_id}:
+            offer = db.scalar(
+                select(BookingOffer.id)
+                .join(WorkerProfile, WorkerProfile.user_id == BookingOffer.worker_id)
+                .where(
+                    BookingOffer.booking_id == booking.id,
+                    BookingOffer.worker_id == user.id,
+                    BookingOffer.status == "pending",
+                    WorkerProfile.is_available.is_(True),
+                )
+            ) if user.role == "worker" else None
+            if not offer:
+                raise HTTPException(status_code=404, detail="Booking not found")
     return booking
 
 def _services_data(services: list[Service], db: Session) -> list[dict]:
@@ -181,6 +184,7 @@ def _bookings_data(db: Session, bookings: list[Booking], include_private: bool =
         total = float(booking.base_amount) + sum(float(c.requested_amount) for c in charges if c.status == "approved")
         data = {
             "id": booking.id, "code": booking.code, "customer_id": booking.customer_id,
+            "organization_id": booking.organization_id,
             "customer": customer.name if customer else "", "worker_id": booking.worker_id,
             "worker": worker.name if worker else None, "service_id": booking.service_id,
             "worker_verification_status": worker_profile.verification_status if worker_profile else None,

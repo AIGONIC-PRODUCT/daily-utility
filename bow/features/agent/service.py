@@ -3,11 +3,14 @@ import time
 from typing import Any, Callable
 from uuid import uuid4
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 import logfire
 
 from config.llm import get_gemini_llm
+from config.logging_setup import get_logger, set_request_stage
 from config.settings import settings
+
+logger = get_logger("agent.service")
 from features.agent.checkpointer import CheckpointManager, PendingActionStore
 from features.agent.context import (
     AgentUserContext,
@@ -34,6 +37,7 @@ from features.agent.schemas import (
 from features.mcp_bridge import (
     MCPAuthError,
     MCPToolCallError,
+    MCPUnavailableError,
     mcp_client,
 )
 
@@ -88,8 +92,35 @@ class AgentService:
             "last_model": meta.get("model", settings.gemini_model),
         }
 
+    async def _record_turn(self, scoped_thread: str, user_text: str, reply_text: str) -> None:
+        """Persist a completed confirmation or degraded turn to the thread checkpoint."""
+        cfg = {"configurable": {"thread_id": scoped_thread}}
+        try:
+            snapshot = await self._graph.aget_state(cfg)
+            msgs = (snapshot.values or {}).get("messages", []) if snapshot else []
+            last_msg = msgs[-1] if msgs else None
+            to_append: list[Any] = []
+            if not (isinstance(last_msg, HumanMessage) and last_msg.content == user_text):
+                to_append.append(HumanMessage(content=user_text))
+            to_append.append(AIMessage(content=reply_text))
+            await self._graph.aupdate_state(cfg, {"messages": to_append, "pending_action": None})
+        except Exception as exc:
+            logfire.warn("bow.agent.checkpoint_record_failed", error_type=type(exc).__name__)
+
     @staticmethod
-    def _fast_path_reply_text(ctx: AgentUserContext, intent_info: IntentSentimentResult) -> str:
+    def _fast_path_reply_text(
+        ctx: AgentUserContext,
+        intent_info: IntentSentimentResult,
+        language: str = "en",
+    ) -> str:
+        if language == "ta":
+            if intent_info.intent == "help":
+                return f"வணக்கம் {ctx.name}, பிளம்பர் அல்லது வீட்டு சேவைகளைத் தேடவும், முன்பதிவு செய்யவும், மாற்றவும் அல்லது ரத்து செய்யவும் நான் உதவுவேன்."
+            return f"வணக்கம் {ctx.name}! இன்று நான் உங்களுக்கு எவ்வாறு உதவலாம்? சேவைகளைத் தேட அல்லது உங்கள் முன்பதிவுகளைப் பார்க்கக் கேளுங்கள்."
+        if language == "hi":
+            if intent_info.intent == "help":
+                return f"नमस्ते {ctx.name}, मैं प्लंबर या घरेलू सेवाएं खोजने, बुकिंग शेड्यूल करने, बदलने या रद्द करने में आपकी मदद कर सकता हूँ।"
+            return f"नमस्ते {ctx.name}! आज मैं आपकी क्या मदद कर सकता हूँ? आप सेवाएं खोजने या अपनी बुकिंग देखने के लिए कह सकते हैं।"
         if intent_info.intent == "help":
             return (
                 f"Hi {ctx.name}, I can help you find plumbers or home services, "
@@ -112,15 +143,27 @@ class AgentService:
     ) -> AgentResponse:
         """Process a voice/text message with PostgreSQL checkpoints, memory, and fast-path routing."""
         started = time.perf_counter()
-
+        set_request_stage("agent.fetch_profile")
         profile = await mcp_client.fetch_user_profile(user_bearer_token)
         user_id = str(profile["id"])
         public_thread_id, scoped_thread = self._scoped_thread_id(user_id, request.thread_id)
 
+        set_request_stage("agent.check_pending")
         existing_pending = await self._pending_store.get(scoped_thread)
         intent_info = classify_intent_and_sentiment(
             request.message,
             has_pending_action=(existing_pending is not None),
+        )
+        logger.debug(
+            "handle_message user=%s thread=%s mode=%s lang=%s intent=%s sentiment=%s fast_path=%s has_pending=%s",
+            user_id,
+            public_thread_id,
+            request.mode,
+            request.language,
+            intent_info.intent,
+            intent_info.sentiment,
+            intent_info.fast_path,
+            existing_pending is not None,
         )
 
         if existing_pending and intent_info.intent in {"confirm", "reject"}:
@@ -149,6 +192,7 @@ class AgentService:
             fast_path=intent_info.fast_path,
             checkpointer="postgres" if self.using_postgres_checkpointer else "memory",
         ):
+            set_request_stage("agent.build_context")
             ctx = await build_agent_context(
                 user_bearer_token,
                 profile=profile,
@@ -159,7 +203,10 @@ class AgentService:
             )
 
             if intent_info.fast_path:
-                fast_reply = self._fast_path_reply_text(ctx, intent_info)
+                set_request_stage("agent.fast_path")
+                if existing_pending:
+                    await self._pending_store.delete(scoped_thread)
+                fast_reply = self._fast_path_reply_text(ctx, intent_info, request.language)
                 await self._graph.ainvoke(
                     {
                         "messages": [HumanMessage(content=request.message)],
@@ -197,7 +244,7 @@ class AgentService:
                     fast_path_used=True,
                 )
 
-            system_prompt = build_system_prompt(ctx, request.mode, intent_info)
+            system_prompt = build_system_prompt(ctx, request.mode, intent_info, language=request.language)
             tools = build_mcp_tools(user_bearer_token) if ctx.mcp_available else []
 
             try:
@@ -223,12 +270,22 @@ class AgentService:
             except MCPAuthError:
                 raise
             except Exception as exc:
+                logger.warning(
+                    "LLM execution failed, using degraded MCP fallback user=%s thread=%s error=%s: %s",
+                    ctx.user_id,
+                    public_thread_id,
+                    type(exc).__name__,
+                    exc,
+                )
                 logfire.warn(
                     "bow.agent.llm_fallback",
                     user_id=ctx.user_id,
                     thread_id=public_thread_id,
                     error_type=type(exc).__name__,
                 )
+                set_request_stage("agent.degraded_fallback")
+                if existing_pending:
+                    await self._pending_store.delete(scoped_thread)
                 degraded = await build_degraded_response(
                     ctx=ctx,
                     public_thread_id=public_thread_id,
@@ -237,6 +294,7 @@ class AgentService:
                     user_bearer_token=user_bearer_token,
                     user_message=request.message,
                 )
+                await self._record_turn(scoped_thread, request.message, degraded.reply)
                 self._set_thread_meta(scoped_thread, degraded.status)
                 return degraded
 
@@ -253,6 +311,8 @@ class AgentService:
                     settings.gemini_model,
                 )
             else:
+                if existing_pending:
+                    await self._pending_store.delete(scoped_thread)
                 pending_obj = None
                 status_val = "completed"
 
@@ -302,11 +362,12 @@ class AgentService:
         if pending is None or pending.action_id != request.action_id:
             raise MCPToolCallError("No matching pending confirmation action found for this thread")
 
-        await self._pending_store.delete(scoped_thread)
-
         if request.decision == "reject":
+            await self._pending_store.delete(scoped_thread)
             reply = "Okay, I cancelled that action and made no changes."
-            self._thread_meta[scoped_thread] = {"status": "completed", "model": settings.gemini_model}
+            user_note = request.note.strip() or "Reject action"
+            await self._record_turn(scoped_thread, user_note, reply)
+            self._set_thread_meta(scoped_thread, "completed")
             return AgentResponse(
                 thread_id=request.thread_id,
                 status="completed",
@@ -324,7 +385,16 @@ class AgentService:
         if pending.tool_name == "create_booking" and not args.get("idempotency_key"):
             args["idempotency_key"] = f"bow-{pending.action_id}"
 
-        result = await mcp_client.call_tool(pending.tool_name, args, user_bearer_token)
+        try:
+            result = await mcp_client.call_tool(pending.tool_name, args, user_bearer_token)
+        except MCPToolCallError:
+            await self._pending_store.delete(scoped_thread)
+            raise
+        except MCPUnavailableError:
+            # Preserve the pending action so the user can retry confirmation once MCP recovers.
+            raise
+
+        await self._pending_store.delete(scoped_thread)
         self._context_cache.invalidate(resolved_uid)
         if isinstance(result, dict):
             await self._memory_store.record_verified_booking(resolved_uid, booking=result)
@@ -339,7 +409,9 @@ class AgentService:
         else:
             reply = "Your requested action is complete."
 
-        self._thread_meta[scoped_thread] = {"status": "completed", "model": settings.gemini_model}
+        user_note = request.note.strip() or "Confirm action"
+        await self._record_turn(scoped_thread, user_note, reply)
+        self._set_thread_meta(scoped_thread, "completed")
         return AgentResponse(
             thread_id=request.thread_id,
             status="completed",

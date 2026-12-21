@@ -1,0 +1,279 @@
+import asyncio
+import json
+from typing import Any
+from urllib.parse import urlparse, urlunparse
+
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
+import httpx
+import websockets
+from websockets.exceptions import ConnectionClosed
+
+from app.core.config import settings
+from app.core.dependencies import get_current_user, oauth2_scheme
+from app.core.security import create_backend_to_bow_service_token, create_mcp_token, decode_access_token
+from app.db.session import SessionLocal
+from app.models import User
+from app.schemas import AgentChatGatewayRequest, AgentConfirmGatewayRequest
+
+router = APIRouter()
+
+
+def _trace_headers_from_request(request: Request | None) -> dict[str, str]:
+    if request is None:
+        return {}
+    headers: dict[str, str] = {}
+    for key in ("traceparent", "tracestate"):
+        val = request.headers.get(key)
+        if val:
+            headers[key] = val
+    return headers
+
+
+def _build_bow_headers(user: User, user_token: str, trace_headers: dict[str, str] | None = None) -> dict[str, str]:
+    headers: dict[str, str] = {
+        "Authorization": f"Bearer {user_token}",
+        "X-Service-Token": create_backend_to_bow_service_token(),
+        "X-MCP-Token": create_mcp_token(
+            user.id,
+            user.role,
+            organization_id=user.organization_id,
+            name=user.name,
+            is_verified=user.is_verified,
+        ),
+    }
+    if trace_headers:
+        for k, v in trace_headers.items():
+            if v:
+                headers[k] = v
+    return headers
+
+
+async def _proxy_bow_http(
+    method: str,
+    path: str,
+    user: User,
+    user_token: str,
+    *,
+    json_body: dict[str, Any] | None = None,
+    trace_headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    if not settings.bow_url:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="BOW agent service is not configured")
+
+    headers = _build_bow_headers(user, user_token, trace_headers)
+    url = f"{settings.bow_url.rstrip('/')}{path}"
+    timeout = httpx.Timeout(timeout=settings.bow_request_timeout_seconds, connect=settings.bow_connect_timeout_seconds)
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.request(method, url, headers=headers, json=json_body)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"BOW agent service is unavailable ({type(exc).__name__})",
+        ) from exc
+
+    if resp.status_code >= 400:
+        try:
+            detail = resp.json().get("detail")
+        except ValueError:
+            detail = resp.text or "BOW agent request failed"
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+
+    return resp.json()
+
+
+async def try_proxy_bow_chat(
+    payload: dict[str, Any],
+    user: User,
+    user_token: str,
+    trace_headers: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Forward an authenticated chat turn to BOW if configured and reachable; otherwise return None."""
+    if not settings.bow_url or not settings.service_auth_secret:
+        return None
+    try:
+        return await _proxy_bow_http(
+            "POST",
+            "/agent/chat",
+            user,
+            user_token,
+            json_body=payload,
+            trace_headers=trace_headers,
+        )
+    except HTTPException as exc:
+        if exc.status_code >= 500:
+            return None
+        raise
+
+
+@router.post(f"{settings.api_prefix}/agent/chat")
+async def agent_chat_gateway(
+    payload: AgentChatGatewayRequest,
+    request: Request,
+    user: User = Depends(get_current_user),
+    token: str = Depends(oauth2_scheme),
+):
+    return await _proxy_bow_http(
+        "POST",
+        "/agent/chat",
+        user,
+        token,
+        json_body=payload.model_dump(exclude_none=True),
+        trace_headers=_trace_headers_from_request(request),
+    )
+
+
+@router.post(f"{settings.api_prefix}/agent/confirm")
+async def agent_confirm_gateway(
+    payload: AgentConfirmGatewayRequest,
+    request: Request,
+    user: User = Depends(get_current_user),
+    token: str = Depends(oauth2_scheme),
+):
+    return await _proxy_bow_http(
+        "POST",
+        "/agent/confirm",
+        user,
+        token,
+        json_body=payload.model_dump(exclude_none=True),
+        trace_headers=_trace_headers_from_request(request),
+    )
+
+
+@router.get(f"{settings.api_prefix}/agent/threads/{{thread_id}}")
+async def agent_thread_gateway(
+    thread_id: str,
+    request: Request,
+    user: User = Depends(get_current_user),
+    token: str = Depends(oauth2_scheme),
+):
+    return await _proxy_bow_http(
+        "GET",
+        f"/agent/threads/{thread_id}",
+        user,
+        token,
+        trace_headers=_trace_headers_from_request(request),
+    )
+
+
+def _bow_ws_url() -> str:
+    parsed = urlparse(settings.bow_url.rstrip("/"))
+    scheme = "wss" if parsed.scheme == "https" else "ws"
+    base_path = parsed.path.rstrip("/")
+    return urlunparse((scheme, parsed.netloc, f"{base_path}/agent/ws", "", "", ""))
+
+
+def _load_active_user(token: str) -> User:
+    payload = decode_access_token(token)
+    with SessionLocal() as db:
+        user = db.get(User, payload["sub"])
+        if not user or not user.is_active:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account is unavailable")
+        db.expunge(user)
+        return user
+
+
+@router.websocket(f"{settings.api_prefix}/ws/agent")
+async def agent_websocket_gateway(websocket: WebSocket):
+    """Authenticated WebSocket gateway relaying voice/text frames to BOW /agent/ws."""
+    await websocket.accept()
+
+    auth_header = websocket.headers.get("authorization")
+    resolved_token = (
+        auth_header[7:].strip()
+        if auth_header and auth_header.lower().startswith("bearer ")
+        else ""
+    )
+    need_auth_ack = False
+
+    try:
+        if not resolved_token:
+            raw_text = await websocket.receive_text()
+            try:
+                first_frame = json.loads(raw_text)
+            except ValueError:
+                await websocket.send_json({"type": "error", "code": 400, "detail": "Invalid JSON auth frame"})
+                await websocket.close(code=1008)
+                return
+            if not isinstance(first_frame, dict) or first_frame.get("type") != "auth" or not first_frame.get("token"):
+                await websocket.send_json({
+                    "type": "error",
+                    "code": 401,
+                    "detail": "Authenticate via Authorization header or first-frame auth message",
+                })
+                await websocket.close(code=1008)
+                return
+            resolved_token = str(first_frame["token"]).strip()
+            need_auth_ack = True
+
+        try:
+            user = _load_active_user(resolved_token)
+        except HTTPException as exc:
+            await websocket.send_json({"type": "error", "code": exc.status_code, "detail": exc.detail})
+            await websocket.close(code=1008)
+            return
+
+        if not settings.bow_url or not settings.service_auth_secret:
+            await websocket.send_json({"type": "error", "code": 503, "detail": "BOW agent service is not configured"})
+            await websocket.close(code=1011)
+            return
+
+        trace_headers = {
+            k: websocket.headers.get(k, "")
+            for k in ("traceparent", "tracestate")
+            if websocket.headers.get(k)
+        }
+        bow_headers = _build_bow_headers(user, resolved_token, trace_headers)
+
+        try:
+            async with websockets.connect(
+                _bow_ws_url(),
+                additional_headers=bow_headers,
+                open_timeout=settings.bow_connect_timeout_seconds,
+            ) as upstream:
+                if need_auth_ack:
+                    await websocket.send_json({"type": "authenticated"})
+
+                async def client_to_bow() -> None:
+                    while True:
+                        msg = await websocket.receive_text()
+                        await upstream.send(msg)
+
+                async def bow_to_client() -> None:
+                    async for msg in upstream:
+                        if isinstance(msg, bytes):
+                            await websocket.send_bytes(msg)
+                        else:
+                            await websocket.send_text(msg)
+
+                tasks = {
+                    asyncio.create_task(client_to_bow()),
+                    asyncio.create_task(bow_to_client()),
+                }
+                done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                for task in done:
+                    exc = task.exception()
+                    if exc and not isinstance(exc, (WebSocketDisconnect, ConnectionClosed)):
+                        raise exc
+        except WebSocketDisconnect:
+            return
+        except ConnectionClosed:
+            try:
+                await websocket.close(code=1000)
+            except Exception:
+                pass
+        except Exception as exc:
+            try:
+                await websocket.send_json({
+                    "type": "error",
+                    "code": 503,
+                    "detail": f"BOW agent service is unavailable ({type(exc).__name__})",
+                })
+                await websocket.close(code=1011)
+            except Exception:
+                pass
+    except WebSocketDisconnect:
+        return

@@ -27,25 +27,42 @@ export function BookingLocationMap({ bookingId, status, initialLocation, destina
     const token = getAccessToken();
     if (!token) return;
 
-    const apiUrl = new URL(API_URL);
-    const websocketProtocol = apiUrl.protocol === 'https:' ? 'wss:' : 'ws:';
-    const socketUrl = new URL(`${apiUrl.pathname}/ws/bookings/${encodeURIComponent(bookingId)}/location`, apiUrl);
-    socketUrl.protocol = websocketProtocol;
-    socketUrl.searchParams.set('token', token);
+    let socket: WebSocket | undefined;
+    let retryTimer = 0;
+    let stopped = false;
 
-    const socket = new WebSocket(socketUrl);
-    socket.onmessage = (event) => {
-      try {
-        const message = JSON.parse(event.data) as { type?: string; data?: Coordinates };
-        const nextLocation = message.data ?? null;
-        if (message.type === 'location' && isValidLocation(nextLocation)) {
-          setLocation(nextLocation);
+    const connect = () => {
+      if (stopped) return;
+      const apiUrl = new URL(API_URL);
+      const websocketProtocol = apiUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socketUrl = new URL(`${apiUrl.pathname}/ws/bookings/${encodeURIComponent(bookingId)}/location`, apiUrl);
+      socketUrl.protocol = websocketProtocol;
+      socketUrl.searchParams.set('token', token);
+
+      socket = new WebSocket(socketUrl);
+      socket.onmessage = (event) => {
+        try {
+          const message = JSON.parse(event.data) as { type?: string; data?: Coordinates };
+          const nextLocation = message.data ?? null;
+          if (message.type === 'location' && isValidLocation(nextLocation)) {
+            setLocation(nextLocation);
+          }
+        } catch {
+          // Ignore malformed live updates; the latest valid marker remains visible.
         }
-      } catch {
-        // Ignore malformed live updates; the latest valid marker remains visible.
-      }
+      };
+      socket.onclose = () => {
+        if (!stopped) retryTimer = window.setTimeout(connect, 3000);
+      };
+      socket.onerror = () => socket?.close();
     };
-    return () => socket.close();
+
+    connect();
+    return () => {
+      stopped = true;
+      window.clearTimeout(retryTimer);
+      socket?.close();
+    };
   }, [bookingId, status, managed]);
 
   if (!isValidLocation(location)) {

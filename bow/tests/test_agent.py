@@ -199,14 +199,14 @@ async def run_agent_tests() -> None:
     try:
         backend_proc = start_process(
             BACKEND_DIR,
-            [str(BACKEND_DIR / ".venv/bin/uvicorn"), "app.main:app", "--host", "127.0.0.1", "--port", str(BACKEND_PORT)],
+            [str(BACKEND_DIR / ".venv/bin/python"), "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(BACKEND_PORT)],
             {"LOGFIRE_SEND_TO_LOGFIRE": "false"},
         )
         wait_for_http(f"{BACKEND_URL}/api/health")
 
         mcp_proc = start_process(
             MCP_DIR,
-            [str(MCP_DIR / ".venv/bin/uvicorn"), "main:app", "--host", "127.0.0.1", "--port", str(MCP_PORT)],
+            [str(MCP_DIR / ".venv/bin/python"), "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(MCP_PORT)],
             {"BACKEND_URL": BACKEND_URL, "MCP_HOST": "127.0.0.1", "MCP_PORT": str(MCP_PORT), "LOGFIRE_SEND_TO_LOGFIRE": "false"},
         )
         wait_for_http(MCP_HEALTH_URL)

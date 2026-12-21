@@ -442,6 +442,24 @@
   cursor: pointer;
 }
 
+.assistant-card-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgb(0 196 172 / 0.08);
+  color: #bfe7df;
+}
+
+.assistant-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
 .assistant-extra-suggestions {
   display: flex;
   flex-wrap: wrap;

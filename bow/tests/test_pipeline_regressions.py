@@ -1,0 +1,210 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import sys
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
+
+WORKSPACE = Path(__file__).resolve().parents[2]
+BOW_DIR = WORKSPACE / "bow"
+sys.path.insert(0, str(BOW_DIR))
+
+from config import settings as bow_settings  # noqa: E402
+from features.agent.dependencies import get_agent_service  # noqa: E402
+from features.agent.graph import trim_message_window  # noqa: E402
+from features.agent.schemas import AgentChatRequest, AgentConfirmRequest  # noqa: E402
+from features.agent.service import AgentService  # noqa: E402
+from features.mcp_bridge import MCPAuthError, MCPUnavailableError, mcp_client  # noqa: E402
+import main as bow_main  # noqa: E402
+
+
+class StagedLLM:
+    def __init__(self):
+        self.calls = 0
+
+    def bind_tools(self, _tools):
+        return self
+
+    async def ainvoke(self, messages):
+        self.calls += 1
+        last = messages[-1]
+        content = str(getattr(last, "content", "")).lower()
+        if "book" in content:
+            sched = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+            return AIMessage(
+                content="",
+                tool_calls=[{
+                    "id": f"call-{uuid4().hex[:6]}",
+                    "name": "create_booking",
+                    "args": {
+                        "service_id": 1,
+                        "scheduled_at": sched,
+                        "address": "42 Marina Road, Chennai",
+                        "instructions": "Pipe leak",
+                    },
+                }],
+            )
+        return AIMessage(content="Here is general information about electricians.")
+
+
+class SlowLLM:
+    def bind_tools(self, _tools):
+        return self
+
+    async def ainvoke(self, _messages):
+        await asyncio.sleep(5.0)
+        return AIMessage(content="Finished slowly")
+
+
+async def run_regressions() -> None:
+    # 1. trim_message_window keeps prior HumanMessage turn when tail ends with a fresh HumanMessage after tool calls
+    msgs = [
+        HumanMessage(content="turn 1"),
+        AIMessage(content="reply 1"),
+        HumanMessage(content="turn 2"),
+        AIMessage(content="", tool_calls=[{"id": "c1", "name": "t", "args": {}}]),
+        *[ToolMessage(content="ok", tool_call_id="c1", name="t") for _ in range(15)],
+        HumanMessage(content="turn 3"),
+    ]
+    trimmed = trim_message_window(msgs, max_messages=10)
+    assert any(isinstance(m, HumanMessage) and m.content == "turn 2" for m in trimmed), "Should keep turn 2 context"
+    assert trimmed[-1].content == "turn 3"
+    print("[PASS] trim_message_window preserves preceding HumanMessage turn after tool-call loop")
+
+    # 2. Stale PendingAction cleared when user moves on, and preserved on MCPUnavailableError
+    orig_secret = bow_settings.service_auth_secret
+    bow_settings.service_auth_secret = ""
+    uid = f"u-reg-{uuid4().hex[:8]}"
+    engine = create_engine(bow_settings.sqlalchemy_database_url, pool_pre_ping=True)
+    SessionLocal = sessionmaker(bind=engine)
+    with SessionLocal() as db:
+        db.execute(
+            text(
+                "INSERT INTO users (id, name, email, mobile, role, is_verified, is_active, created_at, updated_at) "
+                "VALUES (:id, 'Reg Tester', :email, :mobile, 'customer', true, true, now(), now())"
+            ),
+            {"id": uid, "email": f"{uid}@test.local", "mobile": f"+919988{uuid4().hex[:6]}"[:20]},
+        )
+        db.commit()
+
+    created_threads: list[str] = []
+    try:
+        svc = AgentService(llm_factory=StagedLLM)
+        profile = {"id": uid, "name": "Tester", "role": "customer", "is_verified": True}
+
+        with patch.object(mcp_client, "fetch_user_profile", new=AsyncMock(return_value=profile)), \
+             patch.object(mcp_client, "call_tool", new=AsyncMock(return_value=[])):
+            # Step A: trigger pending action
+            res1 = await svc.handle_message(AgentChatRequest(message="book a plumber"), "tok")
+            created_threads.append(f"{uid}:{res1.thread_id}")
+            assert res1.status == "awaiting_confirmation"
+            assert res1.pending_action is not None
+
+            # Step B: user changes topic without confirming/rejecting -> pending action MUST be cleared
+            res2 = await svc.handle_message(
+                AgentChatRequest(message="actually tell me about electrical prices", thread_id=res1.thread_id),
+                "tok",
+            )
+            assert res2.status == "completed"
+            state2 = await svc.get_thread_state(uid, res1.thread_id)
+            assert state2["has_pending_action"] is False, "Stale PendingAction was not cleared!"
+
+            # Step C: trigger pending action again, simulate MCP 503 during confirmation -> pending action MUST survive
+            res3 = await svc.handle_message(
+                AgentChatRequest(message="book a plumber", thread_id=res1.thread_id),
+                "tok",
+            )
+            assert res3.pending_action is not None
+
+        with patch.object(mcp_client, "fetch_user_profile", new=AsyncMock(return_value=profile)), \
+             patch.object(mcp_client, "call_tool", new=AsyncMock(side_effect=MCPUnavailableError("MCP down"))):
+            failed = False
+            try:
+                await svc.handle_confirmation(
+                    AgentConfirmRequest(
+                        thread_id=res1.thread_id,
+                        action_id=res3.pending_action.action_id,
+                        decision="approve",
+                    ),
+                    "tok",
+                )
+            except MCPUnavailableError:
+                failed = True
+            assert failed
+            state3 = await svc.get_thread_state(uid, res1.thread_id)
+            assert state3["has_pending_action"] is True, "PendingAction must be preserved on transient MCPUnavailableError"
+
+        # Retry succeeds and records confirmation turn in checkpoint!
+        before_count = state3["message_count"]
+        with patch.object(mcp_client, "fetch_user_profile", new=AsyncMock(return_value=profile)), \
+             patch.object(mcp_client, "call_tool", new=AsyncMock(return_value={"id": "b-1", "code": "WC-261221-OK1", "status": "pending", "category": "Repairs", "address": "42 Marina Road"})):
+            res4 = await svc.handle_confirmation(
+                AgentConfirmRequest(
+                    thread_id=res1.thread_id,
+                    action_id=res3.pending_action.action_id,
+                    decision="approve",
+                ),
+                "tok",
+            )
+            assert res4.status == "completed"
+            state4 = await svc.get_thread_state(uid, res1.thread_id)
+            assert state4["has_pending_action"] is False
+            assert state4["message_count"] >= before_count + 2, "Confirmation turn must be recorded in checkpoint"
+        print("[PASS] Stale PendingAction cleared on topic switch, preserved on 503 retry, and persisted to checkpoint")
+
+        # 3. WebSocket /agent/ws auth validation, malformed JSON handling, and real barge_in cancellation
+        slow_svc = AgentService(llm_factory=SlowLLM)
+        bow_main.app.dependency_overrides[get_agent_service] = lambda: slow_svc
+        try:
+            with TestClient(bow_main.app) as client:
+                # 3a. Invalid first-frame auth must be rejected with 401 before sending authenticated
+                with patch.object(mcp_client, "fetch_user_profile", new=AsyncMock(side_effect=MCPAuthError("Invalid token"))):
+                    with client.websocket_connect("/agent/ws") as ws:
+                        ws.send_json({"type": "auth", "token": "bad-token"})
+                        err = ws.receive_json()
+                        assert err["type"] == "error" and err["code"] == 401
+
+                # 3b. Valid auth -> malformed JSON returns 400 without killing socket; barge_in cancels slow turn
+                with patch.object(mcp_client, "fetch_user_profile", new=AsyncMock(return_value=profile)), \
+                     patch.object(mcp_client, "call_tool", new=AsyncMock(return_value=[])):
+                    with client.websocket_connect("/agent/ws") as ws:
+                        ws.send_json({"type": "auth", "token": "good-token"})
+                        assert ws.receive_json()["type"] == "authenticated"
+
+                        ws.send_text("not-json{")
+                        bad_json = ws.receive_json()
+                        assert bad_json["type"] == "error" and bad_json["code"] == 400
+
+                        ws.send_json([1, 2, 3])
+                        non_obj = ws.receive_json()
+                        assert non_obj["type"] == "error" and non_obj["code"] == 400
+
+                        ws.send_json({"message": "find an electrician", "mode": "voice"})
+                        status_frame = ws.receive_json()
+                        assert status_frame["type"] == "status"
+                        ws.send_json({"type": "barge_in"})
+                        ack = ws.receive_json()
+                        assert ack["type"] == "barge_in_ack"
+        finally:
+            bow_main.app.dependency_overrides.clear()
+        print("[PASS] WebSocket /agent/ws rejects invalid auth, handles bad payloads, and cancels slow turns on barge_in")
+    finally:
+        bow_settings.service_auth_secret = orig_secret
+        with SessionLocal() as db:
+            db.execute(text("DELETE FROM agent_user_memories WHERE user_id = :uid"), {"uid": uid})
+            db.execute(text("DELETE FROM agent_pending_actions WHERE user_id = :uid"), {"uid": uid})
+            if created_threads:
+                db.execute(text("DELETE FROM checkpoint_writes WHERE thread_id = ANY(:tids)"), {"tids": created_threads})
+                db.execute(text("DELETE FROM checkpoint_blobs WHERE thread_id = ANY(:tids)"), {"tids": created_threads})
+                db.execute(text("DELETE FROM checkpoints WHERE thread_id = ANY(:tids)"), {"tids": created_threads})
+            db.execute(text("DELETE FROM users WHERE id = :uid"), {"uid": uid})
+            db.commit()
+
+
+if __name__ == "__main__":
+    asyncio.run(run_regressions())

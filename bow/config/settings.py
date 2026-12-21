@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     # LLM / Gemini
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
+    llm_timeout_seconds: float = 25.0
 
     # LangSmith / LangChain Tracing
     langchain_tracing_v2: bool = False
@@ -48,6 +49,12 @@ class Settings(BaseSettings):
     logfire_token: str = ""
     logfire_service_name: str = "Aigonic-daily-utility"
     logfire_service_version: str = "1.0.0"
+
+    # Debug Logging
+    debug_log_enabled: bool = True
+    log_level: str = "DEBUG"
+    debug_log_file: str = str(BOW_DIR / "logs" / "bow_debug.log")
+    stall_warn_seconds: float = 5.0
 
     model_config = SettingsConfigDict(
         env_file=str(BOW_DIR / ".env"),

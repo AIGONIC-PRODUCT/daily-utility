@@ -20,6 +20,9 @@ class Base(DeclarativeBase):
 
 def migrate_existing_schema() -> None:
     additions = {
+        "users": {
+            "organization_id": "VARCHAR(64)",
+        },
         "worker_profiles": {
             "is_available": "BOOLEAN NOT NULL DEFAULT FALSE",
         },
@@ -30,6 +33,7 @@ def migrate_existing_schema() -> None:
             "booking_type": "VARCHAR(16) NOT NULL DEFAULT 'scheduled'",
             "service_latitude": "NUMERIC(10, 7)",
             "service_longitude": "NUMERIC(10, 7)",
+            "organization_id": "VARCHAR(64)",
         },
         "invoices": {
             "payment_method": "VARCHAR(20)",

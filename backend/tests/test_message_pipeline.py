@@ -1,0 +1,253 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.config import settings
+from app.core.security import create_access_token
+from app.db.session import Base, get_db
+from app.main import app
+from app.models import Booking, Service, User
+from app.realtime import BookingSocketHub
+
+
+class MessagePipelineTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(self.engine)
+        self.TestingSessionLocal = sessionmaker(bind=self.engine, autoflush=False, expire_on_commit=False)
+
+        with self.TestingSessionLocal() as db:
+            self.customer = User(
+                id="cust-1",
+                name="Customer One",
+                mobile="+919876543210",
+                role="customer",
+                is_verified=True,
+                is_active=True,
+            )
+            self.other_customer = User(
+                id="cust-2",
+                name="Customer Two",
+                mobile="+919876543211",
+                role="customer",
+                is_verified=True,
+                is_active=True,
+            )
+            self.service = Service(
+                id=1,
+                name="Plumbing",
+                category="Repairs",
+                worker_category="Plumbing",
+                description="Pipe and tap repair",
+                base_price=299,
+                active=True,
+            )
+            db.add_all([self.customer, self.other_customer, self.service])
+            db.commit()
+
+        def override_get_db():
+            db = self.TestingSessionLocal()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        app.dependency_overrides[get_db] = override_get_db
+        self.client = TestClient(app)
+        self.token_1 = create_access_token(self.customer.id, "customer")
+        self.token_2 = create_access_token(self.other_customer.id, "customer")
+
+        self._orig_secret = settings.service_auth_secret
+        self._orig_bow_url = settings.bow_url
+        settings.service_auth_secret = "test-shared-service-secret-32-bytes"
+        settings.bow_url = ""
+
+    def tearDown(self):
+        settings.service_auth_secret = self._orig_secret
+        settings.bow_url = self._orig_bow_url
+        app.dependency_overrides.clear()
+        self.engine.dispose()
+
+    def test_mcp_token_requires_service_token_on_backend(self):
+        exch = self.client.post(
+            "/api/auth/mcp-token",
+            headers={"Authorization": f"Bearer {self.token_1}"},
+        )
+        self.assertEqual(exch.status_code, 200, exch.text)
+        mcp_token = exch.json()["access_token"]
+
+        # Direct call using delegated mcp_token without X-Service-Token must be rejected.
+        rejected = self.client.get(
+            "/api/bookings",
+            headers={"Authorization": f"Bearer {mcp_token}"},
+        )
+        self.assertEqual(rejected.status_code, 401)
+
+        # Delegated call with valid X-Service-Token from aigonic-mcp succeeds.
+        import jwt
+        now = datetime.now(timezone.utc)
+        svc_tok = jwt.encode(
+            {
+                "sub": "svc:aigonic-mcp",
+                "iss": "aigonic-mcp",
+                "aud": settings.api_jwt_audience,
+                "iat": now,
+                "exp": now + timedelta(seconds=60),
+            },
+            settings.service_auth_secret,
+            algorithm=settings.jwt_algorithm,
+        )
+        allowed = self.client.get(
+            "/api/bookings",
+            headers={"Authorization": f"Bearer {mcp_token}", "X-Service-Token": svc_tok},
+        )
+        self.assertEqual(allowed.status_code, 200, allowed.text)
+
+    def test_booking_create_idempotency_and_update_and_cancel(self):
+        sched = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+        payload = {
+            "service_id": 1,
+            "scheduled_at": sched,
+            "address": "42 Marina Road, Chennai",
+            "instructions": "Kitchen sink leak",
+        }
+        headers = {"Authorization": f"Bearer {self.token_1}", "Idempotency-Key": "idem-abc-1"}
+
+        r1 = self.client.post("/api/bookings", json=payload, headers=headers)
+        self.assertEqual(r1.status_code, 201, r1.text)
+        r2 = self.client.post("/api/bookings", json=payload, headers=headers)
+        self.assertEqual(r2.status_code, 201, r2.text)
+        self.assertEqual(r1.json()["id"], r2.json()["id"])
+
+        conflict = self.client.post(
+            "/api/bookings",
+            json={**payload, "address": "Different Address 99"},
+            headers=headers,
+        )
+        self.assertEqual(conflict.status_code, 409)
+
+        booking_id = r1.json()["id"]
+        with self.TestingSessionLocal() as db:
+            rows = db.scalars(select(Booking)).all()
+            self.assertEqual(len(rows), 1)
+
+        # Other customer cannot update
+        other_patch = self.client.patch(
+            f"/api/bookings/{booking_id}",
+            json={"address": "Hacked Address"},
+            headers={"Authorization": f"Bearer {self.token_2}"},
+        )
+        self.assertEqual(other_patch.status_code, 404)
+
+        # Owning customer updates address
+        upd = self.client.patch(
+            f"/api/bookings/{booking_id}",
+            json={"address": "10 Anna Nagar, Chennai"},
+            headers={"Authorization": f"Bearer {self.token_1}"},
+        )
+        self.assertEqual(upd.status_code, 200, upd.text)
+        self.assertEqual(upd.json()["address"], "10 Anna Nagar, Chennai")
+
+        # Owning customer cancels via /cancel
+        can = self.client.post(
+            f"/api/bookings/{booking_id}/cancel",
+            json={"reason": "No longer needed"},
+            headers={"Authorization": f"Bearer {self.token_1}"},
+        )
+        self.assertEqual(can.status_code, 200, can.text)
+        self.assertEqual(can.json()["status"], "cancelled")
+
+    def test_ai_chat_handles_expired_token_and_support_graph_errors(self):
+        # Expired/invalid token on optional auth endpoint must not crash with 401
+        res = self.client.post(
+            "/api/ai/chat",
+            headers={"Authorization": "Bearer not-a-valid-jwt"},
+            json={"message": "hello", "language": "ta"},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertFalse(res.json()["ai_used"])
+
+        # Configured support_graph failure degrades gracefully instead of 500
+        failing_graph = Mock()
+        failing_graph.invoke.side_effect = RuntimeError("Upstream LLM timeout")
+        with patch.object(settings, "ai_base_url", "http://llm.test"), \
+             patch.object(settings, "ai_model", "test-model"), \
+             patch("app.support_graph.build_support_graph", return_value=failing_graph):
+            res2 = self.client.post(
+                "/api/ai/chat",
+                json={"message": "hello", "language": "en"},
+            )
+            self.assertEqual(res2.status_code, 200, res2.text)
+            self.assertFalse(res2.json()["ai_used"])
+            self.assertIn("unavailable", res2.json()["reply"].lower())
+
+    def test_ai_chat_relays_authenticated_user_to_bow_with_fallback(self):
+        with patch("app.endpoint.v1.ai.router.try_proxy_bow_chat", new=AsyncMock(return_value={
+            "thread_id": "thr-123",
+            "status": "completed",
+            "mode": "text",
+            "reply": "BOW handled your message.",
+            "spoken_text": "BOW handled your message.",
+            "model": "gemini-test",
+        })):
+            res = self.client.post(
+                "/api/ai/chat",
+                headers={"Authorization": f"Bearer {self.token_1}"},
+                json={"message": "hi"},
+            )
+            self.assertEqual(res.status_code, 200, res.text)
+            body = res.json()
+            self.assertEqual(body["workflow"], "bow_agent")
+            self.assertEqual(body["thread_id"], "thr-123")
+
+        # When BOW is unreachable (returns None), falls back cleanly to support_reply
+        with patch("app.endpoint.v1.ai.router.try_proxy_bow_chat", new=AsyncMock(return_value=None)):
+            res_fb = self.client.post(
+                "/api/ai/chat",
+                headers={"Authorization": f"Bearer {self.token_1}"},
+                json={"message": "hi"},
+            )
+            self.assertEqual(res_fb.status_code, 200, res_fb.text)
+            self.assertIn("reply", res_fb.json())
+
+    def test_booking_socket_hub_publish_is_safe_during_concurrent_disconnect(self):
+        hub = BookingSocketHub()
+
+        class FakeWS:
+            def __init__(self, on_send=None):
+                self.sent = []
+                self.on_send = on_send
+
+            async def accept(self):
+                pass
+
+            async def send_json(self, msg):
+                self.sent.append(msg)
+                if self.on_send:
+                    self.on_send()
+
+        ws2 = FakeWS()
+        ws1 = FakeWS(on_send=lambda: hub.disconnect("b-1", ws2))
+
+        async def run():
+            await hub.connect("b-1", ws1)
+            await hub.connect("b-1", ws2)
+            await hub.publish("b-1", {"type": "location", "data": {}})
+
+        asyncio.run(run())
+        self.assertEqual(len(ws1.sent), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

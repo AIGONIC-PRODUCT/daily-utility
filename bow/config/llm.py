@@ -19,5 +19,7 @@ def get_gemini_llm(
         model=model or settings.gemini_model,
         google_api_key=settings.gemini_api_key,
         temperature=temperature,
+        timeout=kwargs.pop("timeout", settings.llm_timeout_seconds),
+        max_retries=kwargs.pop("max_retries", 1),
         **kwargs,
     )

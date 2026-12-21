@@ -5,6 +5,8 @@ dist/
 __pycache__/
 *.py[cod]
 *.db
+*.log
+**/logs/
 backend/uploads/
 test-results/
 playwright-report/

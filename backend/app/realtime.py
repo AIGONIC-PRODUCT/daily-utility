@@ -18,7 +18,7 @@ class BookingSocketHub:
 
     async def publish(self, booking_id: str, message: dict) -> None:
         stale: list[WebSocket] = []
-        for websocket in self.connections.get(booking_id, set()):
+        for websocket in list(self.connections.get(booking_id, ())):
             try:
                 await websocket.send_json(message)
             except Exception:

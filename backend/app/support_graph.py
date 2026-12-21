@@ -101,7 +101,21 @@ def invoke_support_graph(
         elif role == "assistant" and content:
             messages.append(AIMessage(content=content[:4000]))
     messages.append(HumanMessage(content=message[:4000]))
-    result = build_support_graph().invoke({"messages": messages, "user_context": user_context, "language": language})
+    try:
+        result = build_support_graph().invoke({"messages": messages, "user_context": user_context, "language": language})
+    except Exception:
+        unavailable = {
+            "en": "The support assistant is temporarily unavailable. Please try again or contact support for account-specific help.",
+            "ta": "உதவி உதவியாளர் தற்காலிகமாகக் கிடைக்கவில்லை. மீண்டும் முயற்சிக்கவும் அல்லது கணக்கு தொடர்பான உதவிக்கு ஆதரவைத் தொடர்புகொள்ளவும்.",
+            "hi": "सहायता सहायक अभी अस्थायी रूप से उपलब्ध नहीं है। फिर कोशिश करें या खाते से जुड़ी मदद के लिए सहायता टीम से संपर्क करें।",
+        }
+        return {
+            "reply": unavailable.get(language, unavailable["en"]),
+            "navigation": None,
+            "workflow": "worker_connect_support",
+            "ai_used": False,
+            "model": settings.ai_model,
+        }
     final_message = next((m for m in reversed(result["messages"]) if isinstance(m, AIMessage) and m.content), None)
     navigation = None
     for item in result["messages"]:

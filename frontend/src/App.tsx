@@ -1191,14 +1191,30 @@ function SettingsScreen({onLogout}:{onLogout:()=>void}) {
   </div>;
 }
 function Toggle({checked,onChange}:{checked:boolean;onChange:(v:boolean)=>void}) { return <button role="switch" aria-checked={checked} className={`toggle ${checked?'on':''}`} onClick={()=>onChange(!checked)}><span/></button>; }
+type AssistantPendingAction = { action_id: string; tool_name: string; summary: string; arguments?: Record<string, unknown> };
+type AssistantUICard = { type: string; title: string; subtitle?: string; items?: Array<Record<string, unknown>>; actions?: string[] };
+type AssistantChatResult = {
+  reply?: string;
+  response?: string;
+  message?: string;
+  spoken_text?: string;
+  thread_id?: string;
+  pending_action?: AssistantPendingAction | null;
+  ui_card?: AssistantUICard | null;
+  navigation?: { page?: string } | null;
+  ai_used?: boolean;
+};
+
 function Assistant({user,onNavigate,onClose}:{user:User|null;onNavigate:()=>void;onClose:()=>void}) {
   const navigate=useNavigate();
   const dialogRef=useRef<HTMLElement>(null);
-  const [messages,setMessages]=useState<Array<{from:'you'|'assistant';text:string}>>([]);
+  const [messages,setMessages]=useState<Array<{from:'you'|'assistant';text:string;spokenText?:string;pendingAction?:AssistantPendingAction|null;uiCard?:AssistantUICard|null}>>([]);
+  const [threadId,setThreadId]=useState<string|null>(null);
   const [input,setInput]=useState('');
   const [listening,setListening]=useState(false);
   const [busy,setBusy]=useState(false);
   const [suggestionsOpen,setSuggestionsOpen]=useState(false);
+  useEffect(()=>{setThreadId(null);},[user?.id]);
   useEffect(()=>{
     const previousFocus=document.activeElement as HTMLElement|null;
     dialogRef.current?.focus();
@@ -1209,6 +1225,37 @@ function Assistant({user,onNavigate,onClose}:{user:User|null;onNavigate:()=>void
       previousFocus?.focus?.();
     };
   },[onClose]);
+  const appendAssistantResult=(response:AssistantChatResult,fallbackRoute?:[RegExp,string,string])=>{
+    if(response.thread_id)setThreadId(response.thread_id);
+    const routePaths:Record<string,string>={home:'/',services:'/services',bookings:'/bookings',profile:'/profile',notifications:'/notifications',settings:'/settings',jobs:'/jobs',workers:'/workers',analytics:'/analytics',admin_services:'/admin/services'};
+    let page=response.navigation?.page;
+    if(!page&&response.ai_used===false)page=fallbackRoute?.[1];
+    const requiresAgency=['workers','analytics','admin_services'].includes(page||'');
+    if(requiresAgency&&user?.role!=='agency')page=undefined;
+    if(page==='jobs'&&user?.role!=='worker')page=undefined;
+    const reply=response.reply||response.response||response.message||tx('I am here to help with your Daily Utility account.');
+    setMessages((items)=>[...items,{from:'assistant',text:reply,spokenText:response.spoken_text,pendingAction:response.pending_action??null,uiCard:response.ui_card??null}]);
+    if(page&&routePaths[page]){
+      navigate(routePaths[page]);
+      onNavigate();
+    }
+  };
+  const confirmAction=async(pendingAction:AssistantPendingAction,decision:'approve'|'reject')=>{
+    if(!threadId||busy)return;
+    setBusy(true);
+    setMessages((items)=>items.map((item)=>item.pendingAction?.action_id===pendingAction.action_id?{...item,pendingAction:null}:item));
+    setMessages((items)=>[...items,{from:'you',text:decision==='approve'?tx('Confirm'):tx('Cancel')}]);
+    try{
+      const response=await api<AssistantChatResult>('/agent/confirm',{method:'POST',body:{thread_id:threadId,action_id:pendingAction.action_id,decision,mode:'text'}});
+      appendAssistantResult(response);
+    }catch(cause){
+      const message=cause instanceof Error?cause.message:'Could not complete confirmation.';
+      setMessages((items)=>[...items,{from:'assistant',text:message}]);
+      toast.error(message);
+    }finally{
+      setBusy(false);
+    }
+  };
   const send=async(prompt=input)=>{
     const text=prompt.trim();
     if(!text||busy)return;
@@ -1227,19 +1274,8 @@ function Assistant({user,onNavigate,onClose}:{user:User|null;onNavigate:()=>void
     ];
     const localRoute=localRoutes.find(([pattern])=>pattern.test(text));
     try{
-      const response=await api<{reply?:string;response?:string;message?:string;navigation?:{page?:string}|null;ai_used?:boolean}>('/ai/chat',{method:'POST',body:{message:text,history,language:i18n.language.split('-')[0]}});
-      const routePaths:Record<string,string>={home:'/',services:'/services',bookings:'/bookings',profile:'/profile',notifications:'/notifications',settings:'/settings',jobs:'/jobs',workers:'/workers',analytics:'/analytics',admin_services:'/admin/services'};
-      let page=response.navigation?.page;
-      if(!page&&response.ai_used===false)page=localRoute?.[1];
-      const requiresAgency=['workers','analytics','admin_services'].includes(page||'');
-      if(requiresAgency&&user?.role!=='agency')page=undefined;
-      if(page==='jobs'&&user?.role!=='worker')page=undefined;
-      const reply=response.reply||response.response||response.message||tx('I am here to help with your Daily Utility account.');
-      setMessages((items)=>[...items,{from:'assistant',text:reply}]);
-      if(page&&routePaths[page]){
-        navigate(routePaths[page]);
-        onNavigate();
-      }
+      const response=await api<AssistantChatResult>('/ai/chat',{method:'POST',body:{message:text,history,language:i18n.language.split('-')[0],...(threadId?{thread_id:threadId}:{})}});
+      appendAssistantResult(response,localRoute);
     }catch(cause){
       if(localRoute){
         setMessages((items)=>[...items,{from:'assistant',text:tx(localRoute[2])}]);
@@ -1282,7 +1318,7 @@ function Assistant({user,onNavigate,onClose}:{user:User|null;onNavigate:()=>void
         </>:<div className="assistant-conversation" aria-live="polite">
           {messages.map((message,index)=>message.from==='you'
             ? <div className="assistant-user-message" key={index}>{message.text}</div>
-            : <article className="assistant-reply-card" key={index}><header><span><Sparkles size={16}/> {tx('Daily Utility AI')}</span><small>{tx('Just now')}</small></header><p>{message.text}</p><button aria-label={tx('Read response aloud')} onClick={()=>speak(message.text)}><Volume2 size={15}/> {tx('Listen')}</button></article>)}
+            : <article className="assistant-reply-card" key={index}><header><span><Sparkles size={16}/> {tx('Daily Utility AI')}</span><small>{tx('Just now')}</small></header><p>{message.text}</p>{message.uiCard?.items?.length&&message.uiCard.type!=='confirmation'?<div className="assistant-card-items">{message.uiCard.items.slice(0,3).map((item,idx)=><small key={idx}>{String(item.name||item.code||item.service||message.uiCard?.title||'')}{item.base_price!==undefined?` · ₹${String(item.base_price)}`:item.status?` · ${String(item.status)}`:''}</small>)}</div>:null}{message.pendingAction?<div className="assistant-confirm-actions"><Button kind="primary" disabled={busy} onClick={()=>void confirmAction(message.pendingAction!,'approve')}>{tx('Confirm')}</Button><Button kind="secondary" disabled={busy} onClick={()=>void confirmAction(message.pendingAction!,'reject')}>{tx('Cancel')}</Button></div>:null}<button aria-label={tx('Read response aloud')} onClick={()=>speak(message.spokenText||message.text)}><Volume2 size={15}/> {tx('Listen')}</button></article>)}
           {busy&&<article className="assistant-reply-card assistant-thinking" role="status"><span><Sparkles size={16}/> {tx('Thinking…')}</span></article>}
         </div>}
       </main>
