@@ -259,15 +259,24 @@ class WorkerVerificationAndUniquenessTests(unittest.TestCase):
         self.assertEqual(target_worker["worker_profile"]["id_document_type"], "Aadhaar Card")
         self.assertEqual(target_worker["worker_profile"]["id_document_number"], "445566778899")
 
-        # Customer cannot view worker identity documents via admin endpoint
-        doc_id = target_worker["documents"][0]["id"]
+        # Primary identity document is ordered before additional documents regardless of sub-millisecond timestamp ties
+        self.assertEqual(target_worker["documents"][0]["doc_kind"], "identity")
+        identity_doc = next(doc for doc in target_worker["documents"] if doc["doc_kind"] == "identity")
+        additional_doc = next(doc for doc in target_worker["documents"] if doc["doc_kind"] == "additional")
+
+        # Customer / non-admin worker cannot view worker identity documents via admin endpoint
+        doc_id = identity_doc["id"]
         doc_denied = self.client.get(f"/api/agency/workers/{worker_id}/documents/{doc_id}", headers=worker_headers)
         self.assertEqual(doc_denied.status_code, 403)
 
-        # Admin can download/view document
+        # Admin can download/view both identity (PDF) and additional (PNG) documents with exact byte contents
         doc_ok = self.client.get(f"/api/agency/workers/{worker_id}/documents/{doc_id}", headers=admin_headers)
         self.assertEqual(doc_ok.status_code, 200)
         self.assertEqual(doc_ok.content, PDF_BYTES)
+
+        add_ok = self.client.get(f"/api/agency/workers/{worker_id}/documents/{additional_doc['id']}", headers=admin_headers)
+        self.assertEqual(add_ok.status_code, 200)
+        self.assertEqual(add_ok.content, PNG_BYTES)
 
         # Admin rejection without reason fails 422
         empty_reject = self.client.patch(

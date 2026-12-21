@@ -274,14 +274,24 @@ test('customer can share booking summary with the current worker and arrival sta
     events: [],
     charges: [],
   } }));
+  await page.route('**/api/bookings/booking-share-1/share-link', (route) => route.fulfill({ json: {
+    active: true,
+    share_token: 'share-tok-1',
+    share_path: '/track/share-tok-1',
+    deep_link: 'dailyutility://track/share-tok-1',
+    booking_code: 'WC-SHARE-1',
+    expires_at: '2027-01-22T10:30:00Z',
+  } }));
   await page.goto('/booking/booking-share-1');
-  await page.getByRole('button', { name: 'Share booking' }).click();
+  await page.getByRole('button', { name: 'Share Booking' }).click();
   const share = await page.evaluate(() => window.__sharedBooking);
-  expect(share.title).toBe('Daily Utility booking');
+  expect(share.title).toBe('Track my Daily Utility booking');
   expect(share.text).toContain('WC-SHARE-1');
-  expect(share.text).toContain('Ravi Kumar');
-  expect(share.text.toLowerCase()).toContain('on the way');
-  expect(share.text).toContain('42 Test Street, Coimbatore');
+  expect(share.text).toContain('/track/share-tok-1');
+  expect(share.text).not.toContain('42 Test Street, Coimbatore');
+  await expect(page.getByRole('button', { name: 'Copy Link' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Regenerate Link' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Revoke Link' })).toBeVisible();
 });
 
 test('worker earnings CSV includes only paid completed work for the selected period', async ({ page }) => {
@@ -351,25 +361,25 @@ test('settings language selection applies Tamil and persists across reloads', as
   await page.reload();
   await expect(page.getByRole('heading', { name: 'அமைப்புகள்' })).toBeVisible();
   await page.goto('/services');
-  await expect(page.getByRole('heading', { name: 'அனைத்து சேவைகளும்' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'உள்ளூர் சேவை வழங்குநர் மாதிரிகள்' })).toBeVisible();
-  await expect(page.getByLabel('மாதிரி வழங்குநர்களைத் தேடுங்கள்')).toBeVisible();
+  await expect(page.getByPlaceholder('குழாய், சுத்தம் போன்றவற்றை தேடுங்கள்...')).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'அனைத்தும்' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /ஆழமான வீட்டு சுத்தம்/ })).toBeVisible();
 });
 
 test('header and login language toggle defaults to English and supports Tamil and Hindi', async ({ page }) => {
   await page.goto('/login');
   const langSelect = page.getByLabel('Language');
   await expect(langSelect).toHaveValue('en');
-  await expect(page.getByRole('heading', { name: 'Sign in to continue' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in with OTP' })).toBeVisible();
 
   await langSelect.selectOption('ta');
-  await expect(page.getByRole('heading', { name: 'தொடர உள்நுழையவும்' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'OTP மூலம் உள்நுழையவும்' })).toBeVisible();
 
   await page.getByLabel('மொழி').selectOption('hi');
-  await expect(page.getByRole('heading', { name: 'जारी रखने के लिए साइन इन करें' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'OTP से साइन इन करें' })).toBeVisible();
 
   await page.getByLabel('भाषा').selectOption('en');
-  await expect(page.getByRole('heading', { name: 'Sign in to continue' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in with OTP' })).toBeVisible();
 });
 
 test('support assistant passes the selected language to its API', async ({ page }) => {
@@ -841,7 +851,7 @@ test('home remains usable on a throttled 3G connection', async ({ page }, testIn
   await session.detach();
 });
 
-test('agency can manage services and the management screen passes accessibility checks', async ({ page }) => {
+test('agency can manage services and the management screen passes accessibility checks', async ({ page }, testInfo) => {
   let managedService = {
     id: 1,
     name: 'Plumbing',
@@ -852,8 +862,9 @@ test('agency can manage services and the management screen passes accessibility 
     duration: '1 hour',
     active: true,
   };
+  const adminUser = { id: 'agency-1', name: 'Agency Admin', email: 'admin@workerconnect.local', role: 'agency' };
   await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
-  await page.route('**/api/auth/admin/login', (route) => route.fulfill({ json: { access_token: 'agency-demo-token', user: { id: 'agency-1', name: 'Agency Admin', email: 'admin@workerconnect.local', role: 'agency' } } }));
+  await page.route('**/api/auth/admin/login', (route) => route.fulfill({ json: { access_token: 'agency-demo-token', user: adminUser } }));
   await page.route('**/api/agency/services**', async (route) => {
     if (route.request().method() === 'GET') return route.fulfill({ json: [managedService] });
     if (route.request().method() === 'PATCH') {
@@ -871,7 +882,10 @@ test('agency can manage services and the management screen passes accessibility 
   await page.getByLabel('Administrator email').fill('admin@workerconnect.local');
   await page.getByLabel('Password').fill('ChangeMe123!');
   await page.getByRole('button', { name: 'Sign in to admin' }).click();
-  await page.goto('/admin/services');
+  const servicesLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: 'Services' })
+    : page.locator('.sidebar').getByRole('link', { name: 'Services' });
+  await servicesLink.click();
   await expect(page.getByRole('heading', { name: 'Service management' })).toBeVisible();
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByLabel('Service name').fill('Emergency plumbing');
@@ -946,6 +960,7 @@ test('workers can upload and remove private verification documents', async ({ pa
   await page.getByRole('button', { name: /Verify & sign in/ }).click();
   await page.getByRole('button', { name: /Open profile/ }).click();
   await expect(page.getByRole('heading', { name: 'Verification documents' })).toBeVisible();
+  await expect(page.getByLabel('Upload identity document')).toBeEnabled();
   await page.getByLabel('Upload identity document').setInputFiles({ name: 'identity.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 test document') });
   await expect(page.getByText('identity.pdf')).toBeVisible();
   await page.getByRole('button', { name: 'Delete' }).click();
@@ -1358,13 +1373,22 @@ test('Arrival OTP is visible only when Arrived, transitions booking to In Progre
   });
   await page.route('**/api/invoices/booking-complete-fee-1/platform-fee', async (route) => {
     const fee = route.request().postDataJSON().platform_fee;
+    const nowIso = new Date().toISOString();
     invoice = {
       ...invoice,
       platform_fee_amount: fee,
-      platform_fee_set_at: new Date().toISOString(),
+      platform_fee_set_at: nowIso,
       total_amount: 499 + fee,
     };
-    booking = { ...booking, amount: 499 + fee };
+    booking = {
+      ...booking,
+      platform_fee_amount: fee,
+      platform_fee_saved_at: nowIso,
+      platform_fee_confirmed: true,
+      platform_fee_confirmed_at: nowIso,
+      total_payable: 499 + fee,
+      amount: 499 + fee,
+    };
     await route.fulfill({ json: invoice });
   });
 
@@ -1383,7 +1407,7 @@ test('Arrival OTP is visible only when Arrived, transitions booking to In Progre
   // Incorrect OTP is rejected and status stays Arrived
   await page.getByLabel('Arrival OTP').fill('0000');
   await page.getByRole('button', { name: 'Verify OTP' }).click();
-  await expect(page.getByText(/Incorrect Arrival OTP/)).toBeVisible();
+  await expect(page.getByText(/Incorrect Arrival OTP/).first()).toBeVisible();
   await expect(page.locator('.status-arrived')).toBeVisible();
 
   // Correct Arrival OTP verifies and moves booking to In Progress; separate Completion OTP form appears
@@ -1408,7 +1432,7 @@ test('Arrival OTP is visible only when Arrived, transitions booking to In Progre
   for (const invalidFee of ['100.50', '-100', 'abc']) {
     await page.getByLabel('Platform Fee (₹)').fill(invalidFee);
     await page.getByRole('button', { name: 'Save and Confirm' }).click();
-    await expect(page.getByText(/whole rupee amount/i)).toBeVisible();
+    await expect(page.getByRole('alert').filter({ hasText: /whole rupee amount/i })).toBeVisible();
   }
   await page.getByLabel('Platform Fee (₹)').fill('50');
   await page.getByRole('button', { name: 'Save and Confirm' }).click();
@@ -1744,8 +1768,47 @@ test('customer homepage removes promotional offers, around-you sections, and ser
   expect(new Set(cardImgSrcs).size).toBe(cardImgSrcs.length);
 
   await page.getByLabel(/Language|மொழி|भाषा/).selectOption('ta');
-  await expect(page.getByText('ஏசி பழுதுபார்ப்பு & சேவை').first()).toBeVisible();
+  await expect(page.getByText('ஆழமான வீட்டு சுத்தம்').first()).toBeVisible();
   await expect(page.getByText('விருப்பப்பட்டியலில் சேர்').first()).toBeVisible();
   await page.getByLabel(/Language|மொழி|भाषा/).selectOption('hi');
-  await expect(page.getByText('एसी मरम्मत और सर्विसिंग').first()).toBeVisible();
+  await expect(page.getByText('गहरी घर की सफाई').first()).toBeVisible();
+});
+
+test('public share tracking deep link displays read-only live status without requiring login', async ({ page }) => {
+  await page.route('**/api/track/demo-share-token-xyz', (route) => route.fulfill({
+    json: {
+      booking_code: 'WC-SHARE123',
+      service_name: 'AC repair & servicing',
+      service_category: 'AC & Appliances',
+      status: 'on_the_way',
+      booking_type: 'instant',
+      scheduled_at: '2026-12-21T10:00:00Z',
+      service_location: 'RS Puram, Coimbatore',
+      worker: {
+        name: 'Arjun K',
+        category: 'AC & Appliances',
+        verified: true,
+        rating: 4.9,
+        review_count: 24,
+        avatar_url: null,
+      },
+      tracking_active: true,
+      location: {
+        latitude: 11.0155,
+        longitude: 76.9612,
+        distance_km: 1.4,
+        eta_minutes: 6,
+        updated_at: '2026-12-21T10:05:00Z',
+      },
+      updated_at: '2026-12-21T10:05:00Z',
+      expires_at: '2026-12-28T10:00:00Z',
+    },
+  }));
+  await page.goto('/track/demo-share-token-xyz');
+  await expect(page.getByText('Read-Only Live Tracking')).toBeVisible();
+  await expect(page.getByText('WC-SHARE123')).toBeVisible();
+  await expect(page.getByText('Arjun K')).toBeVisible();
+  await expect(page.getByText('RS Puram, Coimbatore')).toBeVisible();
+  await expect(page.getByText('Professional location')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Cancel booking' })).toHaveCount(0);
 });

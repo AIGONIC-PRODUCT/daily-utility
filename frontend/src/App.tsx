@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion } from 'framer-motion';
 import { Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Activity, ArrowDown, ArrowLeft, ArrowRight, Bell, BriefcaseBusiness, CalendarDays, Camera, Check, ChevronRight, Clock3, CreditCard, Eye, FileText, Headphones, Heart, Home, LogOut, MapPin, MessageSquare, Mic, Moon, MoreHorizontal, Phone, Plus, RefreshCw, Search, Send, Settings, Share2, ShieldCheck, ShoppingBag, Sparkles, Star, Upload, UserRound, Users, Volume2, Wrench, X } from 'lucide-react';
+import { AlertTriangle, Activity, ArrowDown, ArrowLeft, ArrowRight, Bell, BriefcaseBusiness, CalendarDays, Camera, Check, ChevronRight, Clock3, Copy, CreditCard, ExternalLink, Eye, FileText, Headphones, Heart, Home, LogOut, MapPin, MessageSquare, Mic, Moon, MoreHorizontal, Phone, Plus, RefreshCw, RotateCcw, Search, Send, Settings, Share2, ShieldCheck, ShoppingBag, Sparkles, Star, Trash2, Upload, UserRound, Users, Volume2, Wrench, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import { API_URL, ApiError, TOKEN_KEY, api, download, getAccessToken, getCurrentCoordinates, isUnauthorizedError, reverseGeocodeAddress, setAccessToken, subscribeUnauthorized } from './services/api';
@@ -43,6 +43,7 @@ const MultiServiceCartSheet = lazy(() => import('./components/organisms/MultiSer
 const WorkerExtrasPanel = lazy(() => import('./components/organisms/WorkerExtrasPanel').then((module) => ({ default: module.WorkerExtrasPanel })));
 const BookingEnhancements = lazy(() => import('./components/organisms/BookingEnhancements').then((module) => ({ default: module.BookingEnhancements })));
 const AgencyAdminExtras = lazy(() => import('./components/organisms/AgencyAdminWorkspace').then((module) => ({ default: module.AgencyAdminExtras })));
+const SharedBookingTracking = lazy(() => import('./components/organisms/SharedBookingTracking').then((module) => ({ default: module.SharedBookingTracking })));
 
 const photo = (name: string) => new URL(`./assets/figma/${name}`, import.meta.url).href;
 const money = (amount: number) => `₹${amount.toLocaleString('en-IN')}`;
@@ -183,9 +184,29 @@ function App() {
     const segment = location.pathname.split('/')[1];
     document.title = segment ? `${titleCase(segment)} | Daily Utility` : 'Daily Utility';
   }, [location.pathname]);
-  const isAuth = ['/login', '/register', '/onboarding', '/forgot-password', '/admin/login'].includes(location.pathname);
-  const isHomePage = location.pathname === '/' || !/^\/(services|service\/|jobs|bookings|booking\/|notifications|profile|workers|analytics|admin\/|settings|splash)/.test(location.pathname);
+  const isPublicShare = location.pathname.startsWith('/track/');
+  const isAuth = ['/login', '/register', '/onboarding', '/forgot-password', '/admin/login'].includes(location.pathname) || isPublicShare;
+  const isHomePage = location.pathname === '/' || !/^\/(services|service\/|jobs|bookings|booking\/|track\/|notifications|profile|workers|analytics|admin\/|settings|splash)/.test(location.pathname);
   const isProtectedPath = (pathname: string) => /^\/(bookings|booking\/|jobs|profile|notifications|workers|analytics|admin\/|settings)/.test(pathname);
+  useEffect(() => {
+    const capApp = (window as unknown as {
+      Capacitor?: {
+        Plugins?: {
+          App?: {
+            addListener?: (eventName: string, cb: (event: { url?: string }) => void) => Promise<{ remove: () => void }> | { remove: () => void };
+          };
+        };
+      };
+    }).Capacitor?.Plugins?.App;
+    if (!capApp?.addListener) return undefined;
+    let handle: { remove: () => void } | undefined;
+    Promise.resolve(capApp.addListener('appUrlOpen', ({ url }) => {
+      if (!url) return;
+      const match = url.match(/\/track\/([A-Za-z0-9_-]+)/) || url.match(/^dailyutility:\/\/track\/([A-Za-z0-9_-]+)/i);
+      if (match?.[1]) navigate(`/track/${encodeURIComponent(match[1])}`, { replace: true });
+    })).then((res) => { handle = res; }).catch(() => undefined);
+    return () => { handle?.remove?.(); };
+  }, [navigate]);
   useEffect(() => {
     if (isAuth) return undefined;
     return startLiveLocationTracking();
@@ -217,6 +238,7 @@ function App() {
     return subscribeUnauthorized(({ hadToken }) => {
       clearSession();
       queryClient.clear();
+      if (location.pathname.startsWith('/track/')) return;
       if (hadToken) {
         toast.error(tx('Your session expired. Please sign in again.'));
       }
@@ -256,6 +278,12 @@ function App() {
   if (checking) return <div className="boot"><img src={photo('logo.webp')} alt="" /><span>Daily Utility</span></div>;
   return <LazyMotion features={domAnimation} strict><div className="app-frame" inert={chatOpen || undefined}>
     {!online && <div className="offline-banner" role="status">{tx('You’re offline. Showing saved service information.')}</div>}
+    {isPublicShare && (
+      <header className="shared-public-topbar">
+        <NavLink to="/" className="shared-public-brand"><img src={photo('logo.webp')} alt="" /><span>daily<span>utility</span></span></NavLink>
+        <div className="topbar-actions"><LanguageToggle showToast /><ThemeToggle /></div>
+      </header>
+    )}
     {!isAuth && <>
       <aside className="sidebar" aria-label="Main navigation">
         <div className="brand"><img src={photo('logo.webp')} alt="" /><span>daily<span>utility</span></span></div>
@@ -274,6 +302,7 @@ function App() {
           <Route path="/" element={user?.role === 'agency' ? <AgencyDashboard /> : user?.role === 'worker' ? <WorkerDashboard user={user} /> : <HomeScreen onOpenDetector={() => setDetectorOpen(true)} />} />
           <Route path="/services" element={<Services />} /><Route path="/service/:id" element={<ServiceDetail />} /><Route path="/jobs" element={<WorkerDashboard user={user} />} />
           <Route path="/bookings" element={<Bookings />} /><Route path="/booking/:id" element={<BookingDetail />} />
+          <Route path="/track/:token" element={<SharedBookingTracking />} />
           <Route path="/notifications" element={<Notifications user={user} />} /><Route path="/profile" element={<Profile user={user} onLogout={logout} />} />
           <Route path="/workers" element={<WorkerApproval />} /><Route path="/analytics" element={<AgencyAnalytics />} />
           <Route path="/admin/users" element={<AdminUserManagement user={user} />} />
@@ -716,6 +745,16 @@ function BookingDetail() {
   const [messageSignal, setMessageSignal] = useState(0);
   const [chatFocusSignal, setChatFocusSignal] = useState(0);
   const [unreadMessages, setUnreadMessages] = useState(0);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
+  const [shareLinkData, setShareLinkData] = useState<{
+    share_token: string;
+    share_path: string;
+    deep_link: string;
+    booking_code: string;
+    expires_at: string;
+  } | null>(null);
   const platformFeeSubmitLockRef = useRef(false);
   const refreshVersionRef = useRef(0);
   const paymentStatusQuery = useQuery({
@@ -740,12 +779,14 @@ function BookingDetail() {
     const hasFinalInvoice =
       result.invoice_status === 'generated'
       || ['paid', 'partially_refunded', 'refunded'].includes(result.payment_status || '');
-    if (['completed', 'closed'].includes(result.status) && hasFinalInvoice) {
+    if (['completed', 'closed'].includes(result.status) && (hasFinalInvoice || user?.role === 'agency')) {
       try {
         setInvoice(await api<InvoiceDetail>(`/invoices/${encodeURIComponent(id)}`));
       } catch (cause) {
         setInvoice(null);
-        setError(cause instanceof Error ? `Could not load the invoice: ${cause.message}` : 'Could not load the invoice.');
+        if (hasFinalInvoice) {
+          setError(cause instanceof Error ? `Could not load the invoice: ${cause.message}` : 'Could not load the invoice.');
+        }
       }
     } else {
       setInvoice(null);
@@ -931,30 +972,103 @@ function BookingDetail() {
     }
   };
 
+  const getShareUrl = (path: string) => `${window.location.origin}${path}`;
+  const getShareMessage = (url: string, code: string) =>
+    `${tx('Track my Daily Utility service booking live!')}\n${tx('Booking ID')}: ${code}\n${tx('Track here')}: ${url}`;
+
   const shareBooking = async () => {
-    if (!booking) return;
-    const details = [
-      `Daily Utility booking ${booking.code}`,
-      `${tx('Service')}: ${booking.service}`,
-      `${tx('Status')}: ${tx(booking.status.replaceAll('_', ' '))}`,
-      booking.worker ? `${tx('Professional')}: ${booking.worker}` : '',
-      booking.booking_type === 'instant'
-        ? `${tx('Service Time')}: ${tx('NOW')}`
-        : `${tx('Scheduled')}: ${formatScheduledDateLabel(booking.scheduled_at || booking.date, i18n.language)} · ${formatScheduledTimeLabel(booking.scheduled_at || booking.date)}`,
-      `${tx('Address')}: ${booking.address}`,
-    ].filter(Boolean).join('\n');
+    if (!booking || shareBusy) return;
+    setShareBusy(true);
+    setShareCopied(false);
     try {
+      const created = await api<{
+        share_token: string;
+        share_path: string;
+        deep_link: string;
+        booking_code: string;
+        expires_at: string;
+      }>(`/bookings/${encodeURIComponent(booking.id)}/share-link`, { method: 'POST', body: { regenerate: false } });
+      setShareLinkData(created);
+      setShareOpen(true);
+      const shareUrl = getShareUrl(created.share_path);
+      const shareText = getShareMessage(shareUrl, created.booking_code || booking.code);
       if (navigator.share) {
-        await navigator.share({ title: tx('Daily Utility booking'), text: details });
-      } else if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(details);
-        toast.success(tx('Booking details copied to clipboard.'));
-      } else {
-        throw new Error('Sharing is not available in this browser.');
+        try {
+          await navigator.share({ title: tx('Track my Daily Utility booking'), text: shareText, url: shareUrl });
+          toast.success(tx('Booking tracking link shared.'));
+        } catch (shareErr) {
+          if (!(shareErr instanceof DOMException && shareErr.name === 'AbortError')) {
+            // Keep the fallback Share Booking sheet open with Copy Link, WhatsApp, SMS, and Email.
+          }
+        }
       }
     } catch (cause) {
-      if (cause instanceof DOMException && cause.name === 'AbortError') return;
-      toast.error(cause instanceof Error ? cause.message : tx('Could not share booking details.'));
+      toast.error(cause instanceof Error ? cause.message : tx('Could not generate share link.'));
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const copyShareLink = async () => {
+    if (!shareLinkData || !booking) return;
+    const shareUrl = getShareUrl(shareLinkData.share_path);
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setShareCopied(true);
+      toast.success(tx('Tracking link copied to clipboard.'));
+    } catch {
+      toast.error(tx('Could not copy the tracking link. Please copy it manually.'));
+    }
+  };
+
+  const triggerNativeShare = async () => {
+    if (!shareLinkData || !booking || !navigator.share) return;
+    const shareUrl = getShareUrl(shareLinkData.share_path);
+    const shareText = getShareMessage(shareUrl, shareLinkData.booking_code || booking.code);
+    try {
+      await navigator.share({ title: tx('Track my Daily Utility booking'), text: shareText, url: shareUrl });
+      toast.success(tx('Booking tracking link shared.'));
+    } catch (cause) {
+      if (!(cause instanceof DOMException && cause.name === 'AbortError')) {
+        toast.error(tx('Could not open the device share menu.'));
+      }
+    }
+  };
+
+  const regenerateShareLink = async () => {
+    if (!booking || shareBusy) return;
+    setShareBusy(true);
+    setShareCopied(false);
+    try {
+      const updated = await api<{
+        share_token: string;
+        share_path: string;
+        deep_link: string;
+        booking_code: string;
+        expires_at: string;
+      }>(`/bookings/${encodeURIComponent(booking.id)}/share-link`, { method: 'POST', body: { regenerate: true } });
+      setShareLinkData(updated);
+      toast.success(tx('A new share link was generated. Previous links have been revoked.'));
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : tx('Could not regenerate share link.'));
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const revokeShareLink = async () => {
+    if (!booking || shareBusy) return;
+    setShareBusy(true);
+    try {
+      await api(`/bookings/${encodeURIComponent(booking.id)}/share-link`, { method: 'DELETE' });
+      setShareLinkData(null);
+      setShareCopied(false);
+      setShareOpen(false);
+      toast.success(tx('Share link revoked. Recipients can no longer view this booking.'));
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : tx('Could not revoke share link.'));
+    } finally {
+      setShareBusy(false);
     }
   };
 
@@ -1140,7 +1254,7 @@ function BookingDetail() {
     document.getElementById('booking-chat')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     setChatFocusSignal((count) => count + 1);
   };
-  const workerAssigned = Boolean(booking.worker_details && !['pending', 'assigned'].includes(booking.status));
+  const workerAssigned = Boolean((booking.worker_details || booking.worker || booking.worker_id) && !['pending', 'assigned'].includes(booking.status));
   const contactActionsActive = ['accepted', 'on_the_way', 'arrived', 'in_progress'].includes(booking.status);
   const workerPhone = booking.worker_details?.phone || '';
   const customerPhone = booking.customer_details?.phone || '';
@@ -1219,7 +1333,7 @@ function BookingDetail() {
                 <div>
                   <div className="ride-worker-title-row">
                     <b>{booking.worker_details?.name || booking.worker}</b>
-                    {booking.worker_details?.verified && <Status value="Verified" />}
+                    {(booking.worker_details?.verified || booking.worker_verification_status === 'Approved') && <Status value="Verified" />}
                   </div>
                   <small>{booking.worker_details?.category || booking.worker_category || booking.category || tx('Daily Utility professional')}</small>
                   <div className="ride-worker-meta">
@@ -1269,7 +1383,7 @@ function BookingDetail() {
       <ol className="booking-timeline">{(booking.events || []).map((event, index) => <li key={`${event.event_type}-${index}`}><b>{titleCase(event.to_status || event.event_type)}</b><small>{new Date(event.created_at).toLocaleString()}</small>{event.note && <small>{event.note}</small>}</li>)}</ol>
       {workStarted && <div className="booking-work-time"><b>{tx('Work time')}</b><p>{tx('Started')}: {new Date(workStarted.created_at).toLocaleString()}</p>{workFinished && <p>{tx('Finished')}: {new Date(workFinished.created_at).toLocaleString()}</p>}<small>{tx('Elapsed')}: {Math.floor(workMinutes / 60)}h {workMinutes % 60}m</small></div>}
       <div className="booking-detail-actions">
-        {user?.role === 'customer' && <Button kind="secondary" onClick={() => void shareBooking()}><Share2 size={16}/>{tx('Share booking')}</Button>}
+        {user?.role === 'customer' && <Button kind="secondary" disabled={shareBusy} onClick={() => void shareBooking()}><Share2 size={16}/>{shareBusy ? tx('Generating link…') : tx('Share Booking')}</Button>}
         {user?.role === 'worker' && booking.status === 'assigned' && <Button disabled={busy} onClick={() => void updateStatus('accept', 'POST')}>Accept job</Button>}
         {user?.role === 'worker' && booking.status === 'accepted' && <Button kind="secondary" disabled={busy} onClick={() => void cancelAcceptedBooking()}>Cancel booking</Button>}
         {user?.role === 'worker' && nextStatus && (
@@ -1532,6 +1646,52 @@ function BookingDetail() {
         section="bottom"
       />
     </Suspense>
+    {shareLinkData && (() => {
+      const shareUrl = getShareUrl(shareLinkData.share_path);
+      const shareText = getShareMessage(shareUrl, shareLinkData.booking_code || booking.code);
+      return (
+        <BottomSheet open={shareOpen} onOpenChange={setShareOpen} title={tx('Share Booking')}>
+          <div className="share-booking-sheet">
+            <p className="share-privacy-copy">
+              {tx('Anyone with this secure link can track live booking status and worker location (read-only). OTPs, payment info, and personal phone numbers stay hidden.')}
+            </p>
+            <div className="share-link-box">
+              <input aria-label={tx('Shareable tracking link')} readOnly value={shareUrl} onFocus={(e) => e.currentTarget.select()} />
+              <Button type="button" onClick={() => void copyShareLink()}>
+                {shareCopied ? <Check size={15} /> : <Copy size={15} />} {tx(shareCopied ? 'Copied' : 'Copy Link')}
+              </Button>
+            </div>
+            <div className="share-channel-grid">
+              {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+                <Button type="button" kind="secondary" onClick={() => void triggerNativeShare()}>
+                  <Share2 size={15} /> {tx('Share via App')}
+                </Button>
+              )}
+              <a className="button button-secondary" href={`https://wa.me/?text=${encodeURIComponent(shareText)}`} target="_blank" rel="noreferrer">
+                {tx('WhatsApp')} <ExternalLink size={14} />
+              </a>
+              <a className="button button-secondary" href={`sms:?&body=${encodeURIComponent(shareText)}`}>
+                {tx('SMS')}
+              </a>
+              <a className="button button-secondary" href={`mailto:?subject=${encodeURIComponent(`Daily Utility Booking ${booking.code}`)}&body=${encodeURIComponent(shareText)}`}>
+                {tx('Email')}
+              </a>
+            </div>
+            <div className="share-manage-actions">
+              <Button type="button" kind="secondary" disabled={shareBusy} onClick={() => void regenerateShareLink()}>
+                <RotateCcw size={15} /> {tx('Regenerate Link')}
+              </Button>
+              <Button type="button" kind="quiet" disabled={shareBusy} onClick={() => void revokeShareLink()}>
+                <Trash2 size={15} /> {tx('Revoke Link')}
+              </Button>
+            </div>
+            <small className="share-expiry-note">
+              {tx('Link expires')}: {new Date(shareLinkData.expires_at).toLocaleString()}
+            </small>
+          </div>
+        </BottomSheet>
+      );
+    })()}
     {error && <p role="alert" className="form-error">{error}</p>}
   </div>;
 }

@@ -7,13 +7,14 @@ import { tx } from '../../i18n';
 export function ThemeToggle({ className }: { className?: string }) {
   const { theme, toggleTheme } = useThemeStore();
   const isDark = resolveTheme(theme) === 'dark';
+  const modeText = tx(isDark ? 'Dark' : 'Light');
   const label = tx(isDark ? 'Switch to light theme' : 'Switch to dark theme');
 
   return (
     <button
       type="button"
       className={clsx('theme-toggle', isDark ? 'is-dark' : 'is-light', className)}
-      aria-label={label}
+      aria-label={`${modeText} — ${label}`}
       aria-pressed={isDark}
       title={label}
       onClick={toggleTheme}
@@ -27,7 +28,7 @@ export function ThemeToggle({ className }: { className?: string }) {
         </span>
         <span className="theme-toggle-thumb" />
       </span>
-      <span className="theme-toggle-label">{tx(isDark ? 'Dark' : 'Light')}</span>
+      <span className="theme-toggle-label">{modeText}</span>
     </button>
   );
 }

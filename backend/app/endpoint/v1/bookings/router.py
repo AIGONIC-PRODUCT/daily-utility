@@ -1268,8 +1268,7 @@ def get_public_tracked_worker_avatar(share_token: str, db: Session = Depends(get
 
 
 @router.websocket(f"{settings.api_prefix}/ws/track/{{share_token}}")
-async def public_booking_tracking_socket(websocket: WebSocket, share_token: str):
-    db = SessionLocal()
+async def public_booking_tracking_socket(websocket: WebSocket, share_token: str, db: Session = Depends(get_db)):
     resolved_booking_id: str | None = None
     try:
         try:
@@ -1289,4 +1288,3 @@ async def public_booking_tracking_socket(websocket: WebSocket, share_token: str)
     finally:
         if resolved_booking_id:
             booking_sockets.disconnect(resolved_booking_id, websocket)
-        db.close()

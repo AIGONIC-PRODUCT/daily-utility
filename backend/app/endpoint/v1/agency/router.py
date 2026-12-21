@@ -1,6 +1,7 @@
 import re
 from datetime import timedelta
 from fastapi import APIRouter, Query
+from sqlalchemy import case
 from app.endpoint.v1.shared import *
 from app.endpoint.v1.shared import _aware, _get_setting_float, _notify, _service_data, _services_data, _users_data
 from app.services.reports import (
@@ -200,7 +201,15 @@ def agency_workers(db: Session = Depends(get_db), agency: User = Depends(require
         return []
     user_ids = [user.id for user in users]
     docs_by_worker: dict[str, list[dict]] = {}
-    for doc in db.scalars(select(WorkerDocument).where(WorkerDocument.worker_id.in_(user_ids)).order_by(WorkerDocument.created_at.desc())).all():
+    for doc in db.scalars(
+        select(WorkerDocument)
+        .where(WorkerDocument.worker_id.in_(user_ids))
+        .order_by(
+            case((WorkerDocument.doc_kind == "identity", 0), else_=1),
+            WorkerDocument.created_at.desc(),
+            WorkerDocument.id.asc(),
+        )
+    ).all():
         docs_by_worker.setdefault(doc.worker_id, []).append(
             {
                 "id": doc.id,

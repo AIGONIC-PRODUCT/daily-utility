@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import StreamingResponse
+from sqlalchemy import case
 from app.endpoint.v1.shared import *
 from app.endpoint.v1.shared import (
     _aware,
@@ -77,7 +78,15 @@ def _worker_earnings_summary(db: Session, worker_id: str) -> dict:
 
 @router.get(f"{settings.api_prefix}/worker/documents")
 def worker_documents(db: Session = Depends(get_db), worker: User = Depends(require_roles("worker"))):
-    rows = db.scalars(select(WorkerDocument).where(WorkerDocument.worker_id == worker.id).order_by(WorkerDocument.created_at.desc())).all()
+    rows = db.scalars(
+        select(WorkerDocument)
+        .where(WorkerDocument.worker_id == worker.id)
+        .order_by(
+            case((WorkerDocument.doc_kind == "identity", 0), else_=1),
+            WorkerDocument.created_at.desc(),
+            WorkerDocument.id.asc(),
+        )
+    ).all()
     return [
         {
             "id": row.id,
