@@ -44,6 +44,7 @@ const BookingEnhancements = lazy(() => import('./components/organisms/BookingEnh
 const AgencyAdminExtras = lazy(() => import('./components/organisms/AgencyAdminWorkspace').then((module) => ({ default: module.AgencyAdminExtras })));
 const SharedBookingTracking = lazy(() => import('./components/organisms/SharedBookingTracking').then((module) => ({ default: module.SharedBookingTracking })));
 const JobCompletionSuccess = lazy(() => import('./components/organisms/JobCompletionSuccess').then((module) => ({ default: module.JobCompletionSuccess })));
+const ProfessionalProfile = lazy(() => import('./components/organisms/ProfessionalProfile').then((module) => ({ default: module.ProfessionalProfile })));
 
 const photo = (name: string) => new URL(`./assets/figma/${name}`, import.meta.url).href;
 const money = (amount: number) => `₹${amount.toLocaleString('en-IN')}`;
@@ -183,7 +184,7 @@ function App() {
   const isPublicShare = location.pathname.startsWith('/track/');
   const isAuth = ['/login', '/register', '/onboarding', '/forgot-password', '/admin/login'].includes(location.pathname) || isPublicShare;
   const isHomePage = location.pathname === '/' || !/^\/(services|service\/|jobs|bookings|booking\/|track\/|notifications|profile|workers|analytics|admin\/|settings|splash)/.test(location.pathname);
-  const isProtectedPath = (pathname: string) => /^\/(bookings|booking\/|jobs|profile|notifications|workers|analytics|admin\/|settings)/.test(pathname);
+  const isProtectedPath = (pathname: string) => /^\/(bookings|booking\/|jobs|profile|notifications|workers$|analytics|admin\/|settings)/.test(pathname);
   useEffect(() => {
     const capApp = (window as unknown as {
       Capacitor?: {
@@ -300,7 +301,7 @@ function App() {
           <Route path="/bookings" element={<Bookings />} /><Route path="/booking/:id" element={<BookingDetail />} /><Route path="/booking/:id/completed" element={<JobCompletionSuccess />} />
           <Route path="/track/:token" element={<SharedBookingTracking />} />
           <Route path="/notifications" element={<Notifications user={user} />} /><Route path="/profile" element={<Profile user={user} onLogout={logout} />} />
-          <Route path="/workers" element={<WorkerApproval />} /><Route path="/analytics" element={<AgencyAnalytics />} />
+          <Route path="/workers" element={<WorkerApproval />} /><Route path="/workers/:id" element={<ProfessionalProfile />} /><Route path="/analytics" element={<AgencyAnalytics />} />
           <Route path="/admin/users" element={<AdminUserManagement user={user} />} />
           <Route path="/admin/reports/users" element={<AdminUserReports />} />
           <Route path="/admin/reports/workers" element={<AdminWorkerReports />} />
@@ -1306,6 +1307,11 @@ function BookingDetail() {
                     {booking.worker_details?.vehicle_details && (
                       <span>{booking.worker_details.vehicle_details}</span>
                     )}
+                    {booking.worker_id && (
+                      <NavLink className="worker-profile-inline-link" to={`/workers/${encodeURIComponent(booking.worker_id)}`}>
+                        {tx('View Profile')} <ArrowRight size={13} />
+                      </NavLink>
+                    )}
                   </div>
                 </div>
                 <Status value={booking.status} />
@@ -2233,6 +2239,7 @@ function Profile({user,onLogout}:{user?:User|null;onLogout:()=>void}) {
   return <div className="screen-stack">
     <PageTitle eyebrow="YOUR ACCOUNT" title={tx('My profile')} description={tx('Your details, preferences and account security.')}/>
     <ProfileEditor user={user}/>
+    {user?.role==='worker'&&<div className="worker-public-profile-cta"><NavLink className="button button-secondary" to={`/workers/${encodeURIComponent(user.id)}`}>{tx('View Public Profile')} <ArrowRight size={15}/></NavLink></div>}
     {user?.role==='customer'&&<ProfileAddresses/>}
     {user?.role==='worker'&&<WorkerDocuments verificationStatus={user.worker_profile?.verification_status} rejectionReason={user.worker_profile?.rejection_reason} defaultDocType={user.worker_profile?.id_document_type} defaultDocNumber={user.worker_profile?.id_document_number}/>}
     <div className="settings-list">

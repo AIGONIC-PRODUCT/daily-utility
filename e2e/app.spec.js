@@ -285,6 +285,7 @@ test('customer can share booking summary with the current worker and arrival sta
   } }));
   await page.goto('/booking/booking-share-1');
   await page.getByRole('button', { name: 'Share Booking' }).click();
+  await expect.poll(() => page.evaluate(() => window.__sharedBooking)).not.toBeNull();
   const share = await page.evaluate(() => window.__sharedBooking);
   expect(share.title).toBe('Track my Daily Utility booking');
   expect(share.text).toContain('WC-SHARE-1');
@@ -2444,4 +2445,181 @@ test('worker Payments dashboard defaults to Today and dynamically updates summar
   });
   expect(Math.abs(toggleLayout.firstTop - toggleLayout.lastTop)).toBeLessThanOrEqual(4);
   expect(toggleLayout.overflow).toBe(false);
+});
+
+test('customer opens redesigned Professional Profile from booking card with verified status, real stats, reviews, and unverified fallback', async ({ page }) => {
+  const verifiedAvatarSvg = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="#16a99e"/><text x="50%" y="54%" font-size="36" fill="#ffffff" text-anchor="middle">ER</text></svg>',
+  );
+  const verifiedProfile = {
+    id: 'worker-pro-1',
+    name: 'Elena Rostova',
+    category: 'Senior Housekeeping & Sanitization',
+    categories: ['Home Cleaning', 'Kitchen & Bath'],
+    skills: 'Deep Cleaning, Kitchen Sanitization',
+    bio: 'Six years of residential sanitization and eco-friendly home care across Coimbatore.',
+    experience_years: 6,
+    location: 'Race Course, Coimbatore',
+    working_hours: '08:00-20:00',
+    availability: 'Available',
+    avatar_url: verifiedAvatarSvg,
+    verified: true,
+    verification_status: 'Approved',
+    background_verified: true,
+    id_verified: true,
+    admin_approved: true,
+    rating: 4.9,
+    review_count: 14,
+    completed_jobs_count: 310,
+    services: [
+      { id: 10, name: 'Deep Home Cleaning', category: 'Home Cleaning', base_price: 899 },
+    ],
+    reviews: [
+      {
+        id: 'rev-1',
+        rating: 5,
+        comment: 'Spotless work and punctual arrival.',
+        reviewer_name: 'Priya S.',
+        created_at: '2026-12-10T10:30:00Z',
+      },
+    ],
+  };
+  const pendingProfile = {
+    id: 'worker-pending-1',
+    name: 'Karan Mehta',
+    category: 'Electrical',
+    categories: ['Electrical'],
+    skills: '',
+    bio: '',
+    experience_years: 0,
+    location: '',
+    working_hours: '09:00-18:00',
+    availability: 'Available',
+    avatar_url: null,
+    verified: false,
+    verification_status: 'Pending',
+    background_verified: false,
+    id_verified: false,
+    admin_approved: false,
+    rating: null,
+    review_count: 0,
+    completed_jobs_count: 0,
+    services: [],
+    reviews: [],
+  };
+
+  await page.addInitScript(() => localStorage.setItem('worker-connect.access-token', 'cust-pro-profile-token'));
+  await page.route('**/api/auth/me', (route) => route.fulfill({ json: { id: 'customer-1', name: 'Test Customer', role: 'customer' } }));
+  await page.route('**/api/notifications', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/bookings/booking-pro-1', (route) => route.fulfill({
+    json: {
+      id: 'booking-pro-1',
+      code: 'WC-PRO-1',
+      customer_id: 'customer-1',
+      worker_id: 'worker-pro-1',
+      worker: 'Elena Rostova',
+      worker_verification_status: 'Approved',
+      worker_details: {
+        name: 'Elena Rostova',
+        category: 'Senior Housekeeping & Sanitization',
+        verified: true,
+        rating: 4.9,
+        review_count: 14,
+        phone: '+919876543299',
+        avatar_url: verifiedAvatarSvg,
+      },
+      service: 'Deep Home Cleaning',
+      category: 'Home Cleaning',
+      status: 'accepted',
+      date: '2027-01-20T10:30:00Z',
+      address: '42 Race Course, Coimbatore',
+      amount: 899,
+      events: [],
+      charges: [],
+      location: null,
+    },
+  }));
+  await page.route('**/api/bookings/booking-pro-1/messages', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/workers/worker-pro-1/profile', (route) => route.fulfill({ json: verifiedProfile }));
+  await page.route('**/api/workers/worker-pending-1/profile', (route) => route.fulfill({ json: pendingProfile }));
+
+  await page.goto('/booking/booking-pro-1');
+  await page.getByRole('link', { name: 'View Profile' }).click();
+  await expect(page).toHaveURL(/\/workers\/worker-pro-1$/);
+
+  const proPage = page.getByTestId('professional-profile-page');
+  await expect(proPage.getByRole('heading', { name: 'Professional Profile', level: 1 })).toBeVisible();
+  await expect(proPage.getByRole('heading', { name: 'Elena Rostova', level: 2 })).toBeVisible();
+  await expect(proPage.getByTestId('pro-verified-checkmark')).toBeVisible();
+  await expect(proPage.getByTestId('pro-verification-badge')).toHaveText('Background & ID Verified');
+  await expect(proPage.locator('.pro-profile-photo')).toHaveAttribute('src', verifiedAvatarSvg);
+
+  await expect(proPage.getByTestId('pro-stat-rating')).toContainText('4.9');
+  await expect(proPage.getByTestId('pro-stat-rating')).toContainText('(14)');
+  await expect(proPage.getByTestId('pro-stat-jobs')).toContainText('310');
+  await expect(proPage.getByTestId('pro-stat-experience')).toContainText('6 yrs');
+  await expect(proPage.getByText('Six years of residential sanitization')).toBeVisible();
+  await expect(proPage.getByText('Spotless work and punctual arrival.')).toBeVisible();
+  await expect(proPage.getByText('+919876543299')).toHaveCount(0);
+
+  // Single-row stats cards & zero horizontal overflow on desktop/mobile
+  const layoutCheck = await proPage.locator('.pro-stats-row').evaluate((el) => {
+    const boxes = Array.from(el.children).map((c) => c.getBoundingClientRect());
+    return {
+      sameRow: boxes.length === 3 && Math.abs(boxes[0].top - boxes[2].top) <= 4,
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
+  expect(layoutCheck.sameRow).toBe(true);
+  expect(layoutCheck.overflow).toBe(false);
+
+  // Unverified worker with no avatar, no reviews, no experience shows honest fallbacks & NO verified badge
+  await page.goto('/workers/worker-pending-1');
+  await expect(proPage.getByRole('heading', { name: 'Karan Mehta', level: 2 })).toBeVisible();
+  await expect(proPage.getByTestId('pro-verified-checkmark')).toHaveCount(0);
+  await expect(proPage.getByTestId('pro-verification-badge')).toHaveText('Verification Pending');
+  await expect(proPage.getByTestId('pro-avatar-fallback')).toBeVisible();
+  await expect(proPage.getByTestId('pro-stat-rating')).toContainText('No ratings yet');
+  await expect(proPage.getByTestId('pro-stat-jobs')).toContainText('0');
+  await expect(proPage.getByTestId('pro-stat-experience')).toContainText('Not specified');
+  await expect(proPage.getByTestId('pro-customer-reviews')).toContainText('No customer reviews yet.');
+});
+
+test('mobile Sign In and Registration hide decorative hero illustration cleanly while preserving desktop split layout', async ({ page }, testInfo) => {
+  await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: true } }));
+  const isMobile = testInfo.project.name === 'mobile-chromium';
+
+  await page.goto('/login');
+  await expect(page.getByText('WELCOME BACK')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in with OTP' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Send OTP/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Create an account' })).toBeVisible();
+
+  if (isMobile) {
+    await expect(page.locator('.auth-layout.register-split .auth-art')).toBeHidden();
+    await expect(page.locator('.auth-layout.register-split .auth-illustration')).toBeHidden();
+    const loginOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    expect(loginOverflow).toBe(false);
+
+    // Also verify smaller 360px phone width
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.goto('/register');
+    await expect(page.locator('.auth-layout.register-split .auth-art')).toBeHidden();
+    await expect(page.locator('.auth-layout.register-split .auth-illustration')).toBeHidden();
+    await expect(page.getByRole('heading', { name: 'How will you use Daily Utility?' })).toBeVisible();
+    await expect(page.getByRole('radio', { name: /I need home services/ })).toBeVisible();
+    await expect(page.getByRole('radio', { name: /I’m a professional/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Send Verification Code/ })).toBeVisible();
+    const regOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    expect(regOverflow).toBe(false);
+  } else {
+    await expect(page.locator('.auth-layout.register-split .auth-art')).toBeVisible();
+    await expect(page.locator('.auth-layout.register-split .auth-illustration')).toBeVisible();
+    await page.goto('/register');
+    await expect(page.locator('.auth-layout.register-split .auth-art')).toBeVisible();
+    await expect(page.locator('.auth-layout.register-split .auth-illustration')).toBeVisible();
+    const artBox = await page.locator('.auth-layout.register-split .auth-illustration').boundingBox();
+    expect(artBox).not.toBeNull();
+    expect(artBox.width).toBeGreaterThan(150);
+  }
 });

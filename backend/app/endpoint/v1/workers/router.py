@@ -282,6 +282,106 @@ def get_worker_avatar(worker_id: str, db: Session = Depends(get_db)):
     )
 
 
+@router.get(f"{settings.api_prefix}/workers/{{worker_id}}/profile")
+def get_public_worker_profile(worker_id: str, db: Session = Depends(get_db)):
+    worker = db.get(User, worker_id)
+    if not worker or worker.role != "worker" or not worker.is_active:
+        raise HTTPException(status_code=404, detail="Professional profile not found")
+    profile = db.get(WorkerProfile, worker.id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Professional profile not found")
+
+    is_verified = bool(profile.verification_status == "Approved" and worker.is_verified)
+
+    extra_categories = db.scalars(
+        select(WorkerServiceCategory.category).where(WorkerServiceCategory.worker_id == worker.id)
+    ).all()
+    categories: list[str] = []
+    for cat in [profile.category, *extra_categories]:
+        clean = (cat or "").strip()
+        if clean and clean.lower() not in {c.lower() for c in categories}:
+            categories.append(clean)
+
+    lower_cats = {c.lower() for c in categories}
+    offered_services = [
+        {
+            "id": svc.id,
+            "name": svc.name,
+            "category": svc.category,
+            "subcategory": svc.subcategory,
+            "base_price": float(svc.base_price),
+        }
+        for svc in db.scalars(select(Service).where(Service.active.is_(True)).order_by(Service.id)).all()
+        if svc.worker_category.lower() in lower_cats
+    ]
+
+    completed_jobs_count = int(
+        db.scalar(
+            select(func.count(Booking.id)).where(
+                Booking.worker_id == worker.id,
+                Booking.status.in_(["completed", "closed"]),
+            )
+        )
+        or 0
+    )
+
+    review_rows = db.execute(
+        select(Review, User.name)
+        .join(User, User.id == Review.customer_id)
+        .where(Review.worker_id == worker.id)
+        .order_by(Review.created_at.desc())
+    ).all()
+    review_count = len(review_rows)
+    average_rating = (
+        round(sum(float(review.rating) for review, _ in review_rows) / review_count, 1)
+        if review_count > 0
+        else None
+    )
+
+    def _public_reviewer_name(full_name: str) -> str:
+        parts = [p for p in (full_name or "").strip().split() if p]
+        if not parts:
+            return "Verified Customer"
+        if len(parts) == 1:
+            return parts[0]
+        return f"{parts[0]} {parts[-1][0]}."
+
+    reviews = [
+        {
+            "id": review.id,
+            "rating": int(review.rating),
+            "comment": review.comment,
+            "reviewer_name": _public_reviewer_name(customer_name),
+            "created_at": _aware(review.created_at),
+        }
+        for review, customer_name in review_rows
+    ]
+
+    return {
+        "id": worker.id,
+        "name": worker.name,
+        "category": profile.category,
+        "categories": categories,
+        "skills": profile.skills,
+        "bio": profile.bio,
+        "experience_years": int(profile.experience_years) if profile.experience_years is not None else 0,
+        "location": profile.location,
+        "working_hours": profile.working_hours,
+        "availability": profile.availability,
+        "avatar_url": f"{settings.api_prefix}/workers/{worker.id}/avatar" if profile.profile_photo_path else None,
+        "verified": is_verified,
+        "verification_status": profile.verification_status,
+        "background_verified": is_verified,
+        "id_verified": is_verified,
+        "admin_approved": is_verified,
+        "rating": average_rating,
+        "review_count": review_count,
+        "completed_jobs_count": completed_jobs_count,
+        "services": offered_services,
+        "reviews": reviews,
+    }
+
+
 @router.delete(f"{settings.api_prefix}/worker/documents/{{document_id}}", status_code=204)
 def delete_worker_document(document_id: str, db: Session = Depends(get_db), worker: User = Depends(require_roles("worker"))):
     document = db.get(WorkerDocument, document_id)

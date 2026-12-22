@@ -284,6 +284,87 @@ class WorkerDetailsCallChatTests(unittest.TestCase):
             409,
         )
 
+    def test_public_professional_profile_stats_verification_and_privacy(self):
+        with Session(self.engine) as db:
+            from app.models import Service, WorkerDocument
+            cust = db.scalar(select(User).where(User.email == settings.test_customer_email))
+            service = db.scalars(select(Service)).first()
+            completed_booking = Booking(
+                id="bk-profile-done-1",
+                code="WC-PROF-1",
+                customer_id=cust.id,
+                worker_id=self.worker_id,
+                service_id=service.id,
+                scheduled_at=datetime.now(timezone.utc),
+                address="Private Home Address 99",
+                base_amount=499,
+                status="completed",
+            )
+            db.add(completed_booking)
+            db.add(
+                WorkerDocument(
+                    id="doc-private-1",
+                    worker_id=self.worker_id,
+                    filename="secret_aadhaar.pdf",
+                    storage_path="secret_aadhaar.pdf",
+                    content_type="application/pdf",
+                    doc_kind="identity",
+                )
+            )
+            db.add(
+                Review(
+                    id="rev-profile-1",
+                    booking_id=completed_booking.id,
+                    customer_id=cust.id,
+                    worker_id=self.worker_id,
+                    rating=5,
+                    comment="Excellent verified repair",
+                )
+            )
+            db.commit()
+
+        verified_res = self.client.get(
+            f"/api/workers/{self.worker_id}/profile",
+            headers={"Authorization": f"Bearer {self.cust_token}"},
+        )
+        self.assertEqual(verified_res.status_code, 200)
+        body = verified_res.json()
+        self.assertTrue(body["verified"])
+        self.assertTrue(body["background_verified"])
+        self.assertTrue(body["id_verified"])
+        self.assertTrue(body["admin_approved"])
+        self.assertGreaterEqual(body["completed_jobs_count"], 1)
+        self.assertEqual(body["rating"], 5.0)
+        self.assertEqual(body["review_count"], 1)
+        self.assertEqual(body["reviews"][0]["comment"], "Excellent verified repair")
+        # Strictly exclude private fields/documents/phone/email
+        serialized = str(body)
+        self.assertNotIn("secret_aadhaar", serialized)
+        self.assertNotIn(settings.test_worker_mobile, serialized)
+        self.assertNotIn("email", body)
+        self.assertNotIn("mobile", body)
+        self.assertNotIn("id_document_number", body)
+
+        # Pending unverified worker must NOT receive verified flags and zero reviews returns rating=None
+        with Session(self.engine) as db:
+            other_wp = db.get(WorkerProfile, self.other_worker_id)
+            other_wp.verification_status = "Pending"
+            db.commit()
+
+        unverified_res = self.client.get(
+            f"/api/workers/{self.other_worker_id}/profile",
+            headers={"Authorization": f"Bearer {self.cust_token}"},
+        )
+        self.assertEqual(unverified_res.status_code, 200)
+        u_body = unverified_res.json()
+        self.assertFalse(u_body["verified"])
+        self.assertFalse(u_body["background_verified"])
+        self.assertFalse(u_body["id_verified"])
+        self.assertFalse(u_body["admin_approved"])
+        self.assertIsNone(u_body["rating"])
+        self.assertEqual(u_body["review_count"], 0)
+        self.assertEqual(u_body["completed_jobs_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
