@@ -316,7 +316,7 @@ test('worker earnings CSV includes only paid completed work for the selected per
       { id: 'unpaid-job', code: 'WC-UNPAID-1', service: 'Cleaning', status: 'completed', payment_status: 'unpaid', date, amount: 200 },
     ],
   } }));
-  await page.goto('/');
+  await page.goto('/payments');
   const report = page.locator('.worker-earnings-report');
   await expect(report.getByRole('button', { name: 'Today' })).toHaveAttribute('aria-pressed', 'true');
   await expect(report).toContainText('₹125');
@@ -543,13 +543,16 @@ test('development worker login pre-fills the seeded mobile number and enters the
   await page.getByRole('button', { name: /Verify & sign in/ }).click();
   await expect(page.getByRole('switch', { name: 'Available' })).toBeVisible();
   expect(otpLoginPayload).toMatchObject({ mobile: '+919999999992', purpose: 'login', otp: '123456' });
-  const jobsLink = testInfo.project.name === 'mobile-chromium'
-    ? page.locator('.bottom-nav').getByRole('link', { name: 'Requests' })
-    : page.locator('.sidebar').getByRole('link', { name: 'Requests' });
-  await expect(jobsLink).toBeVisible();
+  const navContainer = testInfo.project.name === 'mobile-chromium' ? page.locator('.bottom-nav') : page.locator('.sidebar');
+  await expect(navContainer.getByRole('link', { name: 'Home' })).toBeVisible();
+  await expect(navContainer.getByRole('link', { name: 'Payments' })).toBeVisible();
+  await expect(navContainer.getByRole('link', { name: 'History' })).toBeVisible();
+  await expect(navContainer.getByRole('link', { name: 'Alerts' })).toBeVisible();
+  await expect(navContainer.getByRole('link', { name: 'Profile' })).toBeVisible();
+  await expect(navContainer.getByRole('link', { name: 'Requests' })).toHaveCount(0);
 });
 
-test('agency signs in on the dedicated admin URL and can sign out', async ({ page }) => {
+test('agency signs in on the dedicated admin URL and can sign out', async ({ page }, testInfo) => {
   let loginPayload;
   await page.route('**/api/auth/admin/login', async (route) => {
     loginPayload = route.request().postDataJSON();
@@ -563,7 +566,10 @@ test('agency signs in on the dedicated admin URL and can sign out', async ({ pag
   await page.getByRole('button', { name: 'Sign in to admin' }).click();
   expect(loginPayload).toMatchObject({ email_or_id: 'admin@workerconnect.local', password: 'ChangeMe123!' });
   await expect(page.getByRole('heading', { name: 'Your service network' })).toBeVisible();
-  await page.getByRole('button', { name: 'Open profile' }).click();
+  const profileLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: /Profile/ })
+    : page.locator('.sidebar').getByRole('link', { name: 'Profile' });
+  await profileLink.click();
   await expect(page.getByRole('heading', { name: 'My profile' })).toBeVisible();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL(/\/login$/);
@@ -591,8 +597,8 @@ test('administrator authenticates through its dedicated endpoint', async ({ page
 });
 
 test('dark theme persists and reduced motion remains enabled', async ({ page }, testInfo) => {
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+  await page.goto('/settings');
+  await page.getByRole('button', { name: 'Dark', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -697,7 +703,10 @@ test('customers can edit their profile and manage manual and GPS-pinned addresse
   await page.getByRole('button', { name: /Send OTP/ }).click();
   await page.getByLabel('Verification digit 1').fill('123456');
   await page.getByRole('button', { name: /Verify & sign in/ }).click();
-  await page.getByRole('button', { name: 'Open profile' }).click();
+  const profileLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: /Profile/ })
+    : page.locator('.sidebar').getByRole('link', { name: 'Profile' });
+  await profileLink.click();
   await page.getByRole('button', { name: 'Edit profile' }).click();
   await page.getByLabel('Full name').fill('Priya Customer');
   await page.getByRole('button', { name: 'Save profile' }).click();
@@ -725,7 +734,7 @@ test('customers can edit their profile and manage manual and GPS-pinned addresse
   await expect(page.getByLabel('Service address')).toHaveValue('1 Market Road, Coimbatore');
 });
 
-test('workers can edit service area and save a private manual or GPS profile pin', async ({ page }) => {
+test('workers can edit service area and save a private manual or GPS profile pin', async ({ page }, testInfo) => {
   await page.context().grantPermissions(['geolocation']);
   await page.context().setGeolocation({ latitude: 11.0168, longitude: 76.9558 });
   let user = {
@@ -762,7 +771,10 @@ test('workers can edit service area and save a private manual or GPS profile pin
   await page.getByRole('button', { name: /Send OTP/ }).click();
   await page.getByLabel('Verification digit 1').fill('123456');
   await page.getByRole('button', { name: /Verify & sign in/ }).click();
-  await page.getByRole('button', { name: /Open profile/ }).click();
+  const profileLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: /Profile/ })
+    : page.locator('.sidebar').getByRole('link', { name: 'Profile' });
+  await profileLink.click();
   await page.getByRole('button', { name: 'Edit profile' }).click();
   await page.getByLabel('Service area').fill('South Coimbatore');
   await page.getByRole('button', { name: 'Save profile' }).click();
@@ -971,7 +983,7 @@ test('admin account management displays separated user and worker reports with e
   await expect(page.getByText('Test Customer')).toHaveCount(0);
 });
 
-test('workers can upload and remove private verification documents', async ({ page }) => {
+test('workers can upload and remove private verification documents', async ({ page }, testInfo) => {
   let documents = [];
   await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
   await page.route('**/api/auth/otp/send', (route) => route.fulfill({ json: { message: 'Verification code sent', expires_in_seconds: 300 } }));
@@ -991,7 +1003,10 @@ test('workers can upload and remove private verification documents', async ({ pa
   await page.getByLabel('Verification digit 1').fill('123456');
   await page.getByRole('button', { name: /Verify & sign in/ }).click();
   const initialDocsPromise = page.waitForResponse('**/api/worker/documents');
-  await page.getByRole('button', { name: /Open profile/ }).click();
+  const profileLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: /Profile/ })
+    : page.locator('.sidebar').getByRole('link', { name: 'Profile' });
+  await profileLink.click();
   await expect(page).toHaveURL(/\/profile/);
   await initialDocsPromise;
   await expect(page.getByRole('heading', { name: 'Verification documents' })).toBeVisible();
@@ -1781,7 +1796,7 @@ test('booking details places Payment and Invoice above Work Documentation, Custo
   expect(orderOk).toBe(true);
 });
 
-test('customer homepage removes promotional offers, around-you sections, and services page shows unique images and full translations', async ({ page }) => {
+test('customer homepage removes promotional offers, around-you sections, and services page shows unique images and full translations', async ({ page }, testInfo) => {
   await page.route('**/api/workers/discover', (route) => route.fulfill({
     json: [{ id: 'wrk-1', name: 'Ramesh S.', category: 'Plumbing', location: 'Coimbatore', working_hours: '08:00-20:00', rating: 4.9, review_count: 18, experience_years: 5, is_available: true }],
   }));
@@ -1828,10 +1843,17 @@ test('customer homepage removes promotional offers, around-you sections, and ser
   expect(cardImgSrcs.length).toBeGreaterThan(1);
   expect(new Set(cardImgSrcs).size).toBe(cardImgSrcs.length);
 
-  await page.getByLabel(/Language|மொழி|भाषा/).selectOption('ta');
+  const servicesLink = testInfo.project.name === 'mobile-chromium'
+    ? page.locator('.bottom-nav').getByRole('link', { name: /Services|சேவைகள்|सेवाएँ/ })
+    : page.locator('.sidebar').getByRole('link', { name: /Services|சேவைகள்|सेवाएँ/ });
+  await page.goto('/settings');
+  await page.locator('.segmented').nth(1).getByRole('button', { name: 'Tamil', exact: true }).click();
+  await servicesLink.click();
   await expect(page.getByText('ஆழமான வீட்டு சுத்தம்').first()).toBeVisible();
   await expect(page.getByText('குழாய் கசிவு & குழாய் பழுதுபார்ப்பு').or(page.getByText('முழு வீட்டிற்கும் கவனமான சுத்தம்.')).first()).toBeVisible();
-  await page.getByLabel(/Language|மொழி|भाषा/).selectOption('hi');
+  await page.goto('/settings');
+  await page.locator('.segmented').nth(1).locator('button').nth(2).click();
+  await servicesLink.click();
   await expect(page.getByText('गहरी घर की सफाई').first()).toBeVisible();
 });
 
@@ -1971,7 +1993,8 @@ test('Help opens redesigned Daily Utility Chatbot with quick options, live DB an
   await dialog.getByRole('button', { name: /Open My Bookings/ }).click();
   await expect(page).toHaveURL(/\/bookings$/);
 
-  await page.getByLabel(/Language|மொழி|भाषा/).selectOption('ta');
+  await page.goto('/settings');
+  await page.locator('.segmented').nth(1).getByRole('button', { name: 'Tamil', exact: true }).click();
   await page.locator('.support-fab').click();
   await expect(page.getByRole('heading', { name: 'Daily Utility உதவியாளர்' })).toBeVisible();
   await expect(page.getByText(/வணக்கம்! Daily Utility-க்கு வரவேற்கிறோம்\./)).toBeVisible();
@@ -2305,14 +2328,16 @@ test('worker Mark as Complete displays Job Completion Success screen with real p
   await expect(page.getByTestId('completion-payment-status')).toHaveText('Paid');
   await expect(page.getByTestId('completion-invoice-row')).toContainText('INV-CMP-1');
 
-  // Back to Dashboard updates worker history/payment stats and removes job from active requests
+  // Back to Dashboard shows Current Requests only and removes job from active requests; Payments tab lists WC-CMP-1
   await page.getByRole('button', { name: 'Back to Dashboard' }).click();
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('heading', { name: 'No current requests' })).toBeVisible();
+  await expect(page.locator('.worker-earnings-report')).toHaveCount(0);
+  await page.goto('/payments');
   await expect(page.getByText('WC-CMP-1')).toBeVisible();
 });
 
-test('worker Payments dashboard defaults to Today and dynamically updates summary for Today, This Week, and This Month without stale overwrites', async ({ page }) => {
+test('worker Payments dashboard moves to Payments tab, defaults to Today, persists selected period across navigation, and updates without stale overwrites', async ({ page }, testInfo) => {
   const nowIso = new Date().toISOString();
   const periodPayloads = {
     today: {
@@ -2397,6 +2422,13 @@ test('worker Payments dashboard defaults to Today and dynamically updates summar
   });
 
   await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Current Requests', exact: true })).toBeVisible();
+  await expect(page.locator('.worker-earnings-report')).toHaveCount(0);
+
+  const navContainer = testInfo.project.name === 'mobile-chromium' ? page.locator('.bottom-nav') : page.locator('.sidebar');
+  await navContainer.getByRole('link', { name: 'Payments' }).click();
+  await expect(page).toHaveURL(/\/payments$/);
+
   const report = page.locator('.worker-earnings-report');
   const toggleGroup = report.getByRole('group', { name: 'Payment summary period' });
   await expect(toggleGroup.getByRole('button', { name: 'Today' })).toHaveAttribute('aria-pressed', 'true');
@@ -2445,6 +2477,16 @@ test('worker Payments dashboard defaults to Today and dynamically updates summar
   });
   expect(Math.abs(toggleLayout.firstTop - toggleLayout.lastTop)).toBeLessThanOrEqual(4);
   expect(toggleLayout.overflow).toBe(false);
+
+  // Selected period persists during the session when switching Home -> Payments, and Home stays Current Requests only
+  await toggleGroup.getByRole('button', { name: 'This Week' }).click();
+  await expect(toggleGroup.getByRole('button', { name: 'This Week' })).toHaveAttribute('aria-pressed', 'true');
+  await navContainer.getByRole('link', { name: 'Home' }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.locator('.worker-earnings-report')).toHaveCount(0);
+  await navContainer.getByRole('link', { name: 'Payments' }).click();
+  await expect(page).toHaveURL(/\/payments$/);
+  await expect(report.getByRole('group', { name: 'Payment summary period' }).getByRole('button', { name: 'This Week' })).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('customer opens redesigned Professional Profile from booking card with verified status, real stats, reviews, and unverified fallback', async ({ page }) => {
@@ -2621,5 +2663,176 @@ test('mobile Sign In and Registration hide decorative hero illustration cleanly 
     const artBox = await page.locator('.auth-layout.register-split .auth-illustration').boundingBox();
     expect(artBox).not.toBeNull();
     expect(artBox.width).toBeGreaterThan(150);
+  }
+});
+
+test('worker dashboard mobile header shows Location, centered Available toggle, and Notification in one row while preserving desktop header', async ({ page }, testInfo) => {
+  let available = false;
+  await page.addInitScript(() => localStorage.setItem('worker-connect.access-token', 'worker-header-token'));
+  await page.route('**/api/auth/me', (route) => route.fulfill({
+    json: {
+      id: 'worker-hdr-1',
+      name: 'Arjun Worker',
+      role: 'worker',
+      worker_profile: { verification_status: 'Approved', is_available: available, category: 'Plumbing' },
+    },
+  }));
+  await page.route('**/api/worker/dashboard', (route) => route.fulfill({
+    json: {
+      jobs: [],
+      is_available: available,
+      verification_status: 'Approved',
+      rejection_reason: null,
+      earnings_completed: 0,
+      average_rating: 4.8,
+      review_count: 5,
+    },
+  }));
+  await page.route('**/api/worker/availability', async (route) => {
+    available = route.request().postDataJSON().is_available;
+    await route.fulfill({ json: { is_available: available } });
+  });
+  await page.route('**/api/worker/payouts*', (route) => route.fulfill({
+    json: {
+      summary: {
+        period: 'today',
+        period_earnings: 0,
+        gross_earnings: 0,
+        today_earnings: 0,
+        weekly_earnings: 0,
+        monthly_earnings: 0,
+        commission_rate: 10,
+        commission_amount: 0,
+        net_earnings: 0,
+        paid_out_or_requested: 0,
+        eligible_for_payout: 0,
+        period_paid_jobs_count: 0,
+      },
+      payouts: [],
+    },
+  }));
+  await page.route('**/api/notifications', (route) => route.fulfill({
+    json: [{ id: 'n-1', title: 'New job', message: 'Check requests', created_at: new Date().toISOString(), read: false }],
+  }));
+
+  await page.goto('/');
+  const header = page.locator('header.topbar');
+  await expect(header).toBeVisible();
+
+  if (testInfo.project.name === 'mobile-chromium') {
+    await expect(header.locator('.language-toggle')).toHaveCount(0);
+    await expect(header.locator('.theme-toggle')).toHaveCount(0);
+    await expect(header.locator('.top-avatar')).toHaveCount(0);
+    await expect(header.locator('.topbar-left')).toBeHidden();
+
+    const locBtn = header.locator('.location-chip');
+    const availSwitch = header.locator('.worker-mobile-header-center').getByRole('switch', { name: 'Available' });
+    const notifBtn = header.locator('.topbar-notifications-btn');
+
+    await expect(locBtn).toBeVisible();
+    await expect(availSwitch).toBeVisible();
+    await expect(notifBtn).toBeVisible();
+
+    const boxes = await Promise.all([locBtn.boundingBox(), header.locator('.worker-mobile-header-center').boundingBox(), notifBtn.boundingBox()]);
+    expect(boxes[0] && boxes[1] && boxes[2]).toBeTruthy();
+    expect(Math.abs((boxes[0].y + boxes[0].height / 2) - (boxes[1].y + boxes[1].height / 2))).toBeLessThanOrEqual(8);
+    expect(Math.abs((boxes[1].y + boxes[1].height / 2) - (boxes[2].y + boxes[2].height / 2))).toBeLessThanOrEqual(8);
+    expect(boxes[0].x + boxes[0].width).toBeLessThan(boxes[1].x);
+    expect(boxes[1].x + boxes[1].width).toBeLessThan(boxes[2].x);
+
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    expect(overflow).toBe(false);
+
+    // Toggling Available in mobile header persists via API
+    await availSwitch.click();
+    await expect(availSwitch).toBeChecked();
+
+    // Clicking Notification navigates cleanly to Notifications
+    await notifBtn.click();
+    await expect(page).toHaveURL(/\/notifications$/);
+  } else {
+    await expect(header.locator('.language-toggle')).toHaveCount(0);
+    await expect(header.locator('.theme-toggle')).toHaveCount(0);
+    await expect(header.locator('.top-avatar')).toHaveCount(0);
+    await expect(header.locator('.location-chip')).toBeVisible();
+    await expect(header.locator('.topbar-notifications-btn')).toBeVisible();
+    await expect(header.locator('.worker-mobile-header-center')).toBeHidden();
+    await expect(page.locator('.worker-top-bar').getByRole('switch', { name: 'Available' })).toBeVisible();
+  }
+});
+
+test('Language, Theme, and Profile controls are removed from all top headers across Customer, Worker, and Admin pages while Settings & Profile remain intact', async ({ page }, testInfo) => {
+  let currentRole = 'customer';
+  await page.addInitScript(() => localStorage.setItem('worker-connect.access-token', 'global-header-token'));
+  await page.route('**/api/auth/me', (route) => route.fulfill({
+    json: {
+      id: `${currentRole}-1`,
+      name: `Test ${currentRole}`,
+      role: currentRole,
+      ...(currentRole === 'worker' ? { worker_profile: { verification_status: 'Approved', is_available: true, category: 'Plumbing' } } : {}),
+    },
+  }));
+  await page.route('**/api/categories', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/services*', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/bookings*', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/notifications', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/worker/dashboard', (route) => route.fulfill({
+    json: { jobs: [], is_available: true, verification_status: 'Approved', earnings_completed: 0, average_rating: null, review_count: 0 },
+  }));
+  await page.route('**/api/worker/payouts*', (route) => route.fulfill({
+    json: {
+      summary: { period: 'today', period_earnings: 0, gross_earnings: 0, today_earnings: 0, weekly_earnings: 0, monthly_earnings: 0, commission_rate: 10, commission_amount: 0, net_earnings: 0, paid_out_or_requested: 0, eligible_for_payout: 0, period_paid_jobs_count: 0 },
+      payouts: [],
+    },
+  }));
+  await page.route('**/api/worker/documents', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/agency/dashboard', (route) => route.fulfill({
+    json: { workers_total: 2, workers_pending: 1, bookings_total: 3, bookings_pending: 1, completed_total: 2, revenue_paid: 900 },
+  }));
+  await page.route('**/api/agency/workers', (route) => route.fulfill({ json: [] }));
+
+  const assertCleanTopHeader = async () => {
+    const topbar = page.locator('header.topbar');
+    await expect(topbar).toBeVisible();
+    await expect(topbar.locator('.language-toggle')).toHaveCount(0);
+    await expect(topbar.locator('.theme-toggle')).toHaveCount(0);
+    await expect(topbar.locator('.top-avatar')).toHaveCount(0);
+    await expect(topbar.locator('.topbar-notifications-btn')).toBeVisible();
+    const hasOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    expect(hasOverflow).toBe(false);
+  };
+
+  // Customer routes
+  for (const path of ['/', '/services', '/bookings', '/notifications', '/profile', '/settings']) {
+    await page.goto(path);
+    await assertCleanTopHeader();
+  }
+
+  // Settings theme + language still work & Profile accessible via bottom nav / sidebar
+  await page.goto('/settings');
+  await page.getByRole('button', { name: 'Dark', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.locator('.segmented').nth(1).getByRole('button', { name: 'Tamil', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'அமைப்புகள்' })).toBeVisible();
+  await page.locator('.segmented').nth(1).locator('button').first().click();
+  await page.locator('.segmented').nth(0).locator('button').first().click();
+
+  const navRoot = testInfo.project.name === 'mobile-chromium' ? page.locator('.bottom-nav') : page.locator('.sidebar');
+  await navRoot.getByRole('link', { name: 'Profile' }).click();
+  await expect(page).toHaveURL(/\/profile$/);
+  await expect(page.getByRole('heading', { name: 'My profile' })).toBeVisible();
+
+  // Worker routes
+  currentRole = 'worker';
+  for (const path of ['/', '/payments', '/bookings', '/notifications', '/profile']) {
+    await page.goto(path);
+    await assertCleanTopHeader();
+  }
+
+  // Admin (agency) routes
+  currentRole = 'agency';
+  for (const path of ['/', '/workers', '/bookings', '/notifications', '/profile']) {
+    await page.goto(path);
+    await assertCleanTopHeader();
   }
 });

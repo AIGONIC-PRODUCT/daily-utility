@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion } from 'framer-motion';
 import { Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Activity, ArrowDown, ArrowLeft, ArrowRight, Bell, Bot, BriefcaseBusiness, CalendarDays, Camera, Check, ChevronRight, Clock3, Copy, CreditCard, ExternalLink, Eye, FileText, Headphones, Home, LogOut, MapPin, MessageSquare, Mic, Moon, Phone, RefreshCw, RotateCcw, Search, Settings, Share2, ShieldCheck, Sparkles, Star, Trash2, Upload, UserRound, Users, Volume2, Wrench, X } from 'lucide-react';
+import { AlertTriangle, Activity, ArrowDown, ArrowLeft, ArrowRight, Bell, Bot, BriefcaseBusiness, CalendarDays, Camera, Check, ChevronRight, Clock3, Copy, CreditCard, ExternalLink, Eye, FileText, Headphones, Home, LogOut, MapPin, MessageSquare, Mic, Moon, Phone, RefreshCw, RotateCcw, Search, Settings, Share2, ShieldCheck, Sparkles, Star, Trash2, Upload, UserRound, Users, Volume2, Wallet, Wrench, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import { API_URL, ApiError, TOKEN_KEY, api, download, getAccessToken, getCurrentCoordinates, isUnauthorizedError, reverseGeocodeAddress, setAccessToken, subscribeUnauthorized } from './services/api';
@@ -134,7 +134,7 @@ function loadRazorpayCheckout(): Promise<void> {
 }
 
 const customerLinks = [{ to: '/', label: 'Home', icon: Home }, { to: '/services', label: 'Services', icon: Wrench }, { to: '/bookings', label: 'Bookings', icon: CalendarDays }, { to: '/notifications', label: 'Alerts', icon: Bell }, { to: '/profile', label: 'Profile', icon: UserRound }];
-const workerLinks = [{ to: '/', label: 'Home', icon: Home }, { to: '/jobs', label: 'Requests', icon: BriefcaseBusiness }, { to: '/bookings', label: 'History', icon: CalendarDays }, { to: '/notifications', label: 'Alerts', icon: Bell }, { to: '/profile', label: 'Profile', icon: UserRound }];
+const workerLinks = [{ to: '/', label: 'Home', icon: Home }, { to: '/payments', label: 'Payments', icon: Wallet }, { to: '/bookings', label: 'History', icon: CalendarDays }, { to: '/notifications', label: 'Alerts', icon: Bell }, { to: '/profile', label: 'Profile', icon: UserRound }];
 const agencyLinks = [{ to: '/', label: 'Overview', icon: Activity }, { to: '/bookings', label: 'Bookings', icon: CalendarDays }, { to: '/workers', label: 'Worker approval', icon: Users }, { to: '/admin/users', label: 'Users', icon: Users }, { to: '/admin/services', label: 'Services', icon: Wrench }, { to: '/analytics', label: 'Analytics', icon: Activity }, { to: '/profile', label: 'Profile', icon: UserRound }];
 
 function App() {
@@ -183,8 +183,9 @@ function App() {
   }, [location.pathname]);
   const isPublicShare = location.pathname.startsWith('/track/');
   const isAuth = ['/login', '/register', '/onboarding', '/forgot-password', '/admin/login'].includes(location.pathname) || isPublicShare;
-  const isHomePage = location.pathname === '/' || !/^\/(services|service\/|jobs|bookings|booking\/|track\/|notifications|profile|workers|analytics|admin\/|settings|splash)/.test(location.pathname);
-  const isProtectedPath = (pathname: string) => /^\/(bookings|booking\/|jobs|profile|notifications|workers$|analytics|admin\/|settings)/.test(pathname);
+  const isHomePage = location.pathname === '/' || !/^\/(services|service\/|jobs|payments|bookings|booking\/|track\/|notifications|profile|workers|analytics|admin\/|settings|splash)/.test(location.pathname);
+  const isWorkerDashboardHeader = user?.role === 'worker' && (location.pathname === '/' || location.pathname === '/jobs');
+  const isProtectedPath = (pathname: string) => /^\/(bookings|booking\/|jobs|payments|profile|notifications|workers$|analytics|admin\/|settings)/.test(pathname);
   useEffect(() => {
     const capApp = (window as unknown as {
       Capacitor?: {
@@ -288,7 +289,7 @@ function App() {
         <div className="side-help"><span className="help-icon"><Headphones size={19} /></span><b>{tx('Need a hand?')}</b><small>{tx('We’re here to help.')}</small><button onClick={() => setChatOpen(true)}>{tx('Visit help centre')} <ArrowRight size={14} /></button></div>
         <button className="profile-mini" onClick={() => navigate('/profile')}><span className="avatar">{initials(user?.name)}</span><span><b>{user?.name || 'Guest'}</b><small>{titleCase(user?.role || 'visitor')}</small></span><ChevronRight size={16} /></button>
       </aside>
-      <header className="topbar"><div className="topbar-left">{!isHomePage && <IconButton className="page-back-button" label="Go back" onClick={goBack}><ArrowLeft/></IconButton>}<span className="breadcrumb">{tx(titleCase(location.pathname.split('/')[1] || 'Home'))}</span></div><div className="topbar-actions"><TopLocationChip /><LanguageToggle showToast /><ThemeToggle /><IconButton label={unreadNotificationCount ? `Open notifications, ${unreadNotificationCount} unread` : 'Open notifications'} onClick={() => navigate('/notifications')}><Bell />{unreadNotificationCount > 0 && <i className="badge-dot" />}</IconButton><button className="top-avatar" onClick={() => navigate('/profile')}><span aria-hidden="true">{initials(user?.name)}</span><span className="sr-only">Open profile</span></button></div></header>
+      <header className={`topbar ${isWorkerDashboardHeader ? 'is-worker-mobile-header' : ''}`}><div className="topbar-left">{!isHomePage && <IconButton className="page-back-button" label="Go back" onClick={goBack}><ArrowLeft/></IconButton>}<span className="breadcrumb">{tx(titleCase(location.pathname.split('/')[1] || 'Home'))}</span></div><div className="topbar-actions"><TopLocationChip />{isWorkerDashboardHeader && <div className="worker-mobile-header-center"><WorkerAvailabilityControl user={user} /></div>}<IconButton className="topbar-notifications-btn" label={unreadNotificationCount ? `Open notifications, ${unreadNotificationCount} unread` : 'Open notifications'} onClick={() => navigate('/notifications')}><Bell />{unreadNotificationCount > 0 && <i className="badge-dot" />}</IconButton></div></header>
     </>}
     <main className={`${isAuth ? 'auth-main' : 'main-content'}${['/register', '/login'].includes(location.pathname) ? ' is-register-split' : ''}`}>
       <AnimatePresence mode="wait"><m.div key={location.pathname} variants={pageVariants} initial={reduced ? 'reducedInitial' : 'initial'} animate={reduced ? 'reducedAnimate' : 'animate'} exit={reduced ? 'reducedExit' : 'exit'}>
@@ -297,7 +298,7 @@ function App() {
           <Route path="/login" element={<Login onLogin={setUser} />} /><Route path="/admin/login" element={<AdminLogin />} /><Route path="/register" element={<Register onLogin={setUser} />} />
           <Route path="/splash" element={<SplashScreen logo={photo('logo.webp')} />} /><Route path="/onboarding" element={<Onboarding />} /><Route path="/forgot-password" element={<Navigate to="/login" replace />} />
           <Route path="/" element={user?.role === 'agency' ? <AgencyDashboard /> : user?.role === 'worker' ? <WorkerDashboard user={user} /> : <HomeScreen />} />
-          <Route path="/services" element={<Services />} /><Route path="/service/:id" element={<ServiceDetail />} /><Route path="/jobs" element={<WorkerDashboard user={user} />} />
+          <Route path="/services" element={<Services />} /><Route path="/service/:id" element={<ServiceDetail />} /><Route path="/jobs" element={<WorkerDashboard user={user} />} /><Route path="/payments" element={<WorkerPaymentsPage user={user} />} />
           <Route path="/bookings" element={<Bookings />} /><Route path="/booking/:id" element={<BookingDetail />} /><Route path="/booking/:id/completed" element={<JobCompletionSuccess />} />
           <Route path="/track/:token" element={<SharedBookingTracking />} />
           <Route path="/notifications" element={<Notifications user={user} />} /><Route path="/profile" element={<Profile user={user} onLogout={logout} />} />
@@ -1789,48 +1790,89 @@ function WorkerChargeRequest({ bookingId, onCreated }: { bookingId: string; onCr
   </Surface>;
 }
 
+type WorkerDashboardPayload = {
+  jobs: Booking[];
+  is_available: boolean;
+  verification_status: string;
+  rejection_reason?: string | null;
+  earnings_completed: number;
+  average_rating: number | null;
+  review_count: number;
+};
+
+function WorkerAvailabilityControl({ user }: { user?: User | null }) {
+  const queryClient = useQueryClient();
+  const dashboard = useQuery({
+    queryKey: ['worker-dashboard', user?.id],
+    queryFn: () => api<WorkerDashboardPayload>('/worker/dashboard'),
+    enabled: user?.role === 'worker',
+    refetchInterval: 15000,
+  });
+  const [updating, setUpdating] = useState(false);
+  const [availabilityOverride, setAvailabilityOverride] = useState<boolean | null>(null);
+  const availabilityLockRef = useRef(false);
+  const verificationStatus = dashboard.data?.verification_status || user?.worker_profile?.verification_status || 'Pending';
+  const isApproved = verificationStatus === 'Approved';
+  const isAvailable = isApproved && (availabilityOverride ?? Boolean(dashboard.data?.is_available));
+
+  const toggleAvailability = async () => {
+    if (availabilityLockRef.current || updating || !dashboard.data) return;
+    if (!isApproved) {
+      toast.error(tx(verificationStatus === 'Rejected' ? 'Your verification was rejected. Resubmit valid documents for Admin approval before going online.' : 'Your documents are under review. You can go online after Admin approval.'));
+      return;
+    }
+    const previous = isAvailable;
+    const next = !previous;
+    availabilityLockRef.current = true;
+    setAvailabilityOverride(next);
+    setUpdating(true);
+    try {
+      const updated = await api<{ is_available: boolean }>('/worker/availability', { method: 'PATCH', body: { is_available: next } });
+      queryClient.setQueryData(['worker-dashboard', user?.id], (current: WorkerDashboardPayload | undefined) => (current ? { ...current, is_available: updated.is_available } : current));
+      await queryClient.invalidateQueries({ queryKey: ['worker-dashboard', user?.id] });
+      toast.success(tx(updated.is_available ? 'Availability is now ON. You will receive matching requests.' : 'Availability is now OFF. Existing accepted bookings remain active.'));
+    } catch (cause) {
+      setAvailabilityOverride(previous);
+      toast.error(cause instanceof Error ? cause.message : 'Could not update your availability.');
+    } finally {
+      availabilityLockRef.current = false;
+      setAvailabilityOverride(null);
+      setUpdating(false);
+    }
+  };
+
+  return (
+    <label className={`worker-availability-switch ${isAvailable ? 'is-on' : 'is-off'} ${!isApproved ? 'is-locked' : ''} ${updating ? 'is-updating' : ''}`}>
+      <span className="worker-availability-label">{tx('Available')}</span>
+      <input
+        type="checkbox"
+        role="switch"
+        aria-label={tx('Available')}
+        aria-busy={updating}
+        checked={isAvailable}
+        disabled={updating || !isApproved}
+        onChange={() => void toggleAvailability()}
+      />
+      <span className="worker-switch-track" aria-hidden="true"><span className="worker-switch-thumb" /></span>
+    </label>
+  );
+}
+
 function WorkerDashboard({user}:{user?:User|null}) {
   const navigate=useNavigate();
   const queryClient=useQueryClient();
   const dashboard=useQuery({
     queryKey:['worker-dashboard',user?.id],
-    queryFn:()=>api<{jobs:Booking[];is_available:boolean;verification_status:string;rejection_reason?:string|null;earnings_completed:number;average_rating:number|null;review_count:number}>('/worker/dashboard'),
+    queryFn:()=>api<WorkerDashboardPayload>('/worker/dashboard'),
     enabled:user?.role==='worker',
     refetchInterval:15000,
   });
   const [busy,setBusy]=useState('');
-  const [availabilityOverride,setAvailabilityOverride]=useState<boolean|null>(null);
-  const availabilityLockRef=useRef(false);
   const rows=dashboard.data?.jobs||[];
   const verificationStatus=dashboard.data?.verification_status||user?.worker_profile?.verification_status||'Pending';
   const rejectionReason=dashboard.data?.rejection_reason??user?.worker_profile?.rejection_reason??null;
   const isApproved=verificationStatus==='Approved';
-  const isAvailable=isApproved&&(availabilityOverride??Boolean(dashboard.data?.is_available));
-  const toggleAvailability=async()=>{
-    if(availabilityLockRef.current||busy==='availability'||!dashboard.data)return;
-    if(!isApproved){
-      toast.error(tx(verificationStatus==='Rejected'?'Your verification was rejected. Resubmit valid documents for Admin approval before going online.':'Your documents are under review. You can go online after Admin approval.'));
-      return;
-    }
-    const previous=isAvailable;
-    const next=!previous;
-    availabilityLockRef.current=true;
-    setAvailabilityOverride(next);
-    setBusy('availability');
-    try{
-      const updated=await api<{is_available:boolean}>('/worker/availability',{method:'PATCH',body:{is_available:next}});
-      queryClient.setQueryData(['worker-dashboard',user?.id],(current:typeof dashboard.data)=>(current?{...current,is_available:updated.is_available}:current));
-      await queryClient.invalidateQueries({queryKey:['worker-dashboard',user?.id]});
-      toast.success(tx(updated.is_available?'Availability is now ON. You will receive matching requests.':'Availability is now OFF. Existing accepted bookings remain active.'));
-    }catch(cause){
-      setAvailabilityOverride(previous);
-      toast.error(cause instanceof Error?cause.message:'Could not update your availability.');
-    }finally{
-      availabilityLockRef.current=false;
-      setAvailabilityOverride(null);
-      setBusy('');
-    }
-  };
+  const isAvailable=isApproved&&Boolean(dashboard.data?.is_available);
   const accept=async(job:Booking)=>{
     setBusy(job.id);
     try{
@@ -1868,21 +1910,9 @@ function WorkerDashboard({user}:{user?:User|null}) {
     finally{setBusy('');}
   };
   const currentJobs=rows.filter((job)=>!['completed','closed','cancelled'].includes(job.status));
-  return <div className="screen-stack">
+  return <div className="screen-stack worker-dashboard-has-mobile-header">
     <div className="worker-top-bar">
-      <label className={`worker-availability-switch ${isAvailable?'is-on':'is-off'} ${!isApproved?'is-locked':''} ${busy==='availability'?'is-updating':''}`}>
-        <span className="worker-availability-label">{tx('Available')}</span>
-        <input
-          type="checkbox"
-          role="switch"
-          aria-label={tx('Available')}
-          aria-busy={busy==='availability'}
-          checked={isAvailable}
-          disabled={busy==='availability'||!isApproved}
-          onChange={()=>void toggleAvailability()}
-        />
-        <span className="worker-switch-track" aria-hidden="true"><span className="worker-switch-thumb"/></span>
-      </label>
+      <WorkerAvailabilityControl user={user} />
     </div>
 
     {verificationStatus==='Pending'&&<Surface className="worker-verification-banner is-pending">
@@ -1939,9 +1969,32 @@ function WorkerDashboard({user}:{user?:User|null}) {
         </div>
       </article>;
     })}</div></section>:<section aria-label={tx('Current Requests')}><SectionHeader title="Current Requests" action="Refresh" onAction={()=>void queryClient.invalidateQueries({queryKey:['worker-dashboard',user?.id]})}/><EmptyState title="No current requests" detail={isAvailable?(isApproved?'New requests matching your service categories will appear here.':'Your profile is pending verification. Matching requests will appear after approval.'):'Switch Available ON to receive matching service requests.'}/></section>}
-
-    {user?.role === 'worker' && <Suspense fallback={null}><WorkerExtrasPanel jobs={rows} /></Suspense>}
   </div>;
+}
+
+function WorkerPaymentsPage({ user }: { user?: User | null }) {
+  const dashboard = useQuery({
+    queryKey: ['worker-dashboard', user?.id],
+    queryFn: () => api<WorkerDashboardPayload>('/worker/dashboard'),
+    enabled: user?.role === 'worker',
+    refetchInterval: 15000,
+  });
+  if (user && user.role !== 'worker') {
+    return <Navigate to="/" replace />;
+  }
+  const rows = dashboard.data?.jobs || [];
+  return (
+    <div className="screen-stack">
+      <PageTitle
+        eyebrow="EARNINGS & PAYOUTS"
+        title={tx('Payments')}
+        description={tx('Track your verified earnings, platform commission, and payout history.')}
+      />
+      <Suspense fallback={<SkeletonList />}>
+        <WorkerExtrasPanel jobs={rows} />
+      </Suspense>
+    </div>
+  );
 }
 
 function AgencyDashboard() {
@@ -2374,6 +2427,7 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
         notifications: '/notifications',
         settings: '/settings',
         jobs: '/jobs',
+        payments: '/payments',
         workers: '/workers',
         analytics: '/analytics',
         admin_services: '/admin/services',

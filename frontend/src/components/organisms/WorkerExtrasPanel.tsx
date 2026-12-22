@@ -4,9 +4,8 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../../services/api';
 import { Button, Status, Surface } from '../ui/primitives';
 import { tx } from '../../i18n';
+import { useUiStore, type PaymentPeriod } from '../../features/ui/ui-store';
 import type { Booking } from '../../features/types';
-
-type PaymentPeriod = 'today' | 'week' | 'month';
 
 interface PayoutItem {
   id: string;
@@ -65,7 +64,8 @@ export function WorkerExtrasPanel({ jobs = [] }: { jobs?: Booking[] }) {
   const [summary, setSummary] = useState<PayoutSummary | null>(null);
   const [payouts, setPayouts] = useState<PayoutItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [period, setPeriod] = useState<PaymentPeriod>('today');
+  const period = useUiStore((state) => state.paymentPeriod);
+  const setPeriod = useUiStore((state) => state.setPaymentPeriod);
   const requestVersionRef = useRef(0);
 
   const completedJobsCount = jobs.filter((job) => ['completed', 'closed'].includes(job.status)).length;

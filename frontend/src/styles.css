@@ -3662,6 +3662,55 @@ html[data-theme="dark"] .booking-location-tools .location-confirm-hint {
     backdrop-filter: blur(16px);
   }
 
+  .topbar.is-worker-mobile-header {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+  }
+
+  .topbar.is-worker-mobile-header .topbar-left {
+    display: none;
+  }
+
+  .topbar.is-worker-mobile-header .topbar-actions {
+    display: contents;
+  }
+
+  .topbar.is-worker-mobile-header .location-chip {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: start;
+  }
+
+  .topbar.is-worker-mobile-header .worker-mobile-header-center {
+    display: flex;
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: center;
+    align-items: center;
+  }
+
+  .topbar.is-worker-mobile-header .worker-mobile-header-center .worker-availability-switch {
+    padding: 6px 12px;
+    gap: 8px;
+  }
+
+  .topbar.is-worker-mobile-header .worker-mobile-header-center .worker-availability-label {
+    font-size: 12.5px;
+  }
+
+  .topbar.is-worker-mobile-header .topbar-notifications-btn {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .worker-dashboard-has-mobile-header .worker-top-bar {
+    display: none;
+  }
+
   .topbar-left,
   .topbar-actions {
     gap: 7px;
@@ -5339,6 +5388,10 @@ html[data-theme="dark"] .live-location-action {
 }
 
 /* Worker Top-Right Availability Switch & Simplified Sections */
+.worker-mobile-header-center {
+  display: none;
+}
+
 .worker-top-bar {
   display: flex;
   justify-content: flex-end;

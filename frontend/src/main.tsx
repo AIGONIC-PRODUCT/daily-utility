@@ -18,5 +18,5 @@ import './i18n';
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } });
 
 createRoot(document.getElementById('root')!).render(
-  <React.StrictMode><QueryClientProvider client={queryClient}><BrowserRouter><App /><Toaster position="top-center" closeButton toastOptions={{ classNames: { title: 'daily-utility-toast-title', description: 'daily-utility-toast-description' } }} /></BrowserRouter></QueryClientProvider></React.StrictMode>,
+  <React.StrictMode><QueryClientProvider client={queryClient}><BrowserRouter><App /><Toaster position="top-center" offset={72} closeButton toastOptions={{ classNames: { title: 'daily-utility-toast-title', description: 'daily-utility-toast-description' } }} /></BrowserRouter></QueryClientProvider></React.StrictMode>,
 );
