@@ -839,5 +839,14 @@
   "Loading completed job summary…": "Loading completed job summary…",
   "Fetching confirmed booking details.": "Fetching confirmed booking details.",
   "Job summary unavailable": "Job summary unavailable",
-  "Could not load completed booking details.": "Could not load completed booking details."
+  "Could not load completed booking details.": "Could not load completed booking details.",
+  "Today": "Today",
+  "This Week": "This Week",
+  "This Month": "This Month",
+  "Payment summary period": "Payment summary period",
+  "Total Verified Earnings": "Total Verified Earnings",
+  "Platform Commission": "Platform Commission",
+  "Net Verified Earnings": "Net Verified Earnings",
+  "Eligible for Payout": "Eligible for Payout",
+  "Updating…": "Updating…"
 }

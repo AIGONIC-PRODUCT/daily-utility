@@ -845,5 +845,14 @@
   "Loading completed job summary…": "முடிந்த பணிச் சுருக்கம் ஏற்றப்படுகிறது…",
   "Fetching confirmed booking details.": "உறுதிசெய்யப்பட்ட பணி விவரங்கள் பெறப்படுகின்றன.",
   "Job summary unavailable": "பணிச் சுருக்கம் கிடைக்கவில்லை",
-  "Could not load completed booking details.": "முடிந்த பணி விவரங்களை ஏற்ற முடியவில்லை."
+  "Could not load completed booking details.": "முடிந்த பணி விவரங்களை ஏற்ற முடியவில்லை.",
+  "Today": "இன்று",
+  "This Week": "இந்த வாரம்",
+  "This Month": "இந்த மாதம்",
+  "Payment summary period": "கட்டணச் சுருக்கக் காலம்",
+  "Total Verified Earnings": "மொத்த சரிபார்க்கப்பட்ட வருமானம்",
+  "Platform Commission": "தளக் கமிஷன்",
+  "Net Verified Earnings": "நிகர சரிபார்க்கப்பட்ட வருமானம்",
+  "Eligible for Payout": "பணம் பெறத் தகுதியானது",
+  "Updating…": "புதுப்பிக்கப்படுகிறது…"
 }

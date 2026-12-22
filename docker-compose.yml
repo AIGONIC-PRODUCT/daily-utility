@@ -7,6 +7,7 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       APP_ENV: ${APP_ENV:-development}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Kolkata}
       DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://postgres:${POSTGRES_PASSWORD:-YOUR_POSTGRES_PASSWORD}@${POSTGRES_HOST:-host.docker.internal}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-wrkconnect}}
       JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-this-before-deployment}
       JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}

@@ -1,4 +1,6 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy import case
@@ -17,7 +19,36 @@ from app.schemas import WorkerBankAccountCreate, WorkerLeaveCreate, WorkerPayout
 router = APIRouter()
 
 
-def _worker_earnings_summary(db: Session, worker_id: str) -> dict:
+def _app_tz() -> tzinfo:
+    tz_name = (settings.app_timezone or "Asia/Kolkata").strip() or "Asia/Kolkata"
+    try:
+        return ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        if tz_name == "Asia/Kolkata":
+            return timezone(timedelta(hours=5, minutes=30))
+        return timezone.utc
+
+
+def _period_bounds(period: Literal["today", "week", "month"], now_local: datetime) -> tuple[datetime, datetime]:
+    today_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == "today":
+        return today_start, today_start + timedelta(days=1)
+    if period == "week":
+        week_start = today_start - timedelta(days=today_start.weekday())
+        return week_start, week_start + timedelta(days=7)
+    month_start = today_start.replace(day=1)
+    if month_start.month == 12:
+        next_month_start = month_start.replace(year=month_start.year + 1, month=1)
+    else:
+        next_month_start = month_start.replace(month=month_start.month + 1)
+    return month_start, next_month_start
+
+
+def _worker_earnings_summary(
+    db: Session,
+    worker_id: str,
+    period: Literal["today", "week", "month"] = "today",
+) -> dict:
     completed_bookings = db.scalars(
         select(Booking).where(Booking.worker_id == worker_id, Booking.status.in_(["completed", "closed"]))
     ).all()
@@ -29,41 +60,62 @@ def _worker_earnings_summary(db: Session, worker_id: str) -> dict:
         ).all()
     } if booking_ids else {}
 
-    now = now_utc()
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    week_start = today_start - timedelta(days=today_start.weekday())
-    month_start = today_start.replace(day=1)
+    tz = _app_tz()
+    now_local = now_utc().astimezone(tz)
+    today_start, today_end = _period_bounds("today", now_local)
+    week_start, week_end = _period_bounds("week", now_local)
+    month_start, month_end = _period_bounds("month", now_local)
+    period_start, period_end = _period_bounds(period, now_local)
 
     gross_total = 0.0
     today_total = 0.0
     weekly_total = 0.0
     monthly_total = 0.0
+    period_paid_jobs_count = 0
 
     for booking in completed_bookings:
         inv = paid_invoices.get(booking.id)
-        if not inv:
+        if not inv or inv.payment_status != "paid":
             continue
         amt = float(inv.total_amount)
         gross_total += amt
-        b_dt = _aware(booking.scheduled_at)
-        if b_dt >= today_start:
+        paid_source = inv.paid_at or booking.payment_confirmed_at or inv.created_at or booking.scheduled_at
+        paid_local = _aware(paid_source).astimezone(tz)
+        if today_start <= paid_local < today_end:
             today_total += amt
-        if b_dt >= week_start:
+        if week_start <= paid_local < week_end:
             weekly_total += amt
-        if b_dt >= month_start:
+        if month_start <= paid_local < month_end:
             monthly_total += amt
+        if period_start <= paid_local < period_end:
+            period_paid_jobs_count += 1
 
+    period_earnings = (
+        today_total if period == "today" else weekly_total if period == "week" else monthly_total
+    )
+    period_earnings = round(period_earnings, 2)
     commission_rate = _get_setting_float(db, "commission_percent", 10.0)
-    commission_total = round(gross_total * (commission_rate / 100.0), 2)
-    net_total = round(max(0.0, gross_total - commission_total), 2)
+    commission_total = round(period_earnings * (commission_rate / 100.0), 2)
+    net_total = round(max(0.0, period_earnings - commission_total), 2)
+
+    all_time_commission = round(gross_total * (commission_rate / 100.0), 2)
+    all_time_net = round(max(0.0, gross_total - all_time_commission), 2)
 
     payouts = db.scalars(
         select(WorkerPayout).where(WorkerPayout.worker_id == worker_id, WorkerPayout.status != "rejected")
     ).all()
     claimed_net = sum(float(p.net_amount) for p in payouts)
-    pending_payout_amount = round(max(0.0, net_total - claimed_net), 2)
+    all_time_eligible = round(max(0.0, all_time_net - claimed_net), 2)
+    period_claimed_net = sum(
+        float(p.net_amount)
+        for p in payouts
+        if period_start <= _aware(p.created_at).astimezone(tz) < period_end
+    )
+    pending_payout_amount = round(min(all_time_eligible, max(0.0, net_total - period_claimed_net)), 2)
 
     return {
+        "period": period,
+        "period_earnings": period_earnings,
         "gross_earnings": round(gross_total, 2),
         "today_earnings": round(today_total, 2),
         "weekly_earnings": round(weekly_total, 2),
@@ -73,6 +125,9 @@ def _worker_earnings_summary(db: Session, worker_id: str) -> dict:
         "net_earnings": net_total,
         "paid_out_or_requested": round(claimed_net, 2),
         "eligible_for_payout": pending_payout_amount,
+        "all_time_eligible_for_payout": all_time_eligible,
+        "period_paid_jobs_count": period_paid_jobs_count,
+        "timezone": settings.app_timezone,
     }
 
 
@@ -361,8 +416,12 @@ def delete_bank_account(account_id: str, db: Session = Depends(get_db), worker: 
 
 
 @router.get(f"{settings.api_prefix}/worker/payouts")
-def list_worker_payouts(db: Session = Depends(get_db), worker: User = Depends(require_roles("worker"))):
-    summary = _worker_earnings_summary(db, worker.id)
+def list_worker_payouts(
+    db: Session = Depends(get_db),
+    worker: User = Depends(require_roles("worker")),
+    period: Literal["today", "week", "month"] = "today",
+):
+    summary = _worker_earnings_summary(db, worker.id, period=period)
     payouts = db.scalars(select(WorkerPayout).where(WorkerPayout.worker_id == worker.id).order_by(WorkerPayout.created_at.desc())).all()
     return {
         "summary": summary,
@@ -380,8 +439,8 @@ def list_worker_payouts(db: Session = Depends(get_db), worker: User = Depends(re
 
 @router.post(f"{settings.api_prefix}/worker/payouts", status_code=201)
 def request_worker_payout(payload: WorkerPayoutCreate, db: Session = Depends(get_db), worker: User = Depends(require_roles("worker"))):
-    summary = _worker_earnings_summary(db, worker.id)
-    eligible = summary["eligible_for_payout"]
+    summary = _worker_earnings_summary(db, worker.id, period="month")
+    eligible = summary["all_time_eligible_for_payout"]
     if eligible <= 0:
         raise HTTPException(status_code=409, detail="No paid booking earnings are eligible for bank payout yet")
     net_amount = round(payload.amount if payload.amount is not None else eligible, 2)

@@ -317,14 +317,21 @@ test('worker earnings CSV includes only paid completed work for the selected per
   } }));
   await page.goto('/');
   const report = page.locator('.worker-earnings-report');
+  await expect(report.getByRole('button', { name: 'Today' })).toHaveAttribute('aria-pressed', 'true');
   await expect(report).toContainText('₹125');
   await expect(report).toContainText('1 paid jobs');
-  const downloadPromise = page.waitForEvent('download');
+  const todayDownloadPromise = page.waitForEvent('download');
   await report.getByRole('button', { name: 'Download CSV' }).click();
-  const download = await downloadPromise;
-  expect(download.suggestedFilename()).toContain('week-earnings');
-  await report.getByRole('button', { name: 'This month' }).click();
-  await expect(report.getByRole('button', { name: 'This month' })).toHaveAttribute('aria-pressed', 'true');
+  const todayDownload = await todayDownloadPromise;
+  expect(todayDownload.suggestedFilename()).toContain('today-earnings');
+  await report.getByRole('button', { name: 'This Week' }).click();
+  await expect(report.getByRole('button', { name: 'This Week' })).toHaveAttribute('aria-pressed', 'true');
+  const weekDownloadPromise = page.waitForEvent('download');
+  await report.getByRole('button', { name: 'Download CSV' }).click();
+  const weekDownload = await weekDownloadPromise;
+  expect(weekDownload.suggestedFilename()).toContain('week-earnings');
+  await report.getByRole('button', { name: 'This Month' }).click();
+  await expect(report.getByRole('button', { name: 'This Month' })).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('back button returns from a directly opened service to the catalogue', async ({ page }) => {
@@ -2302,4 +2309,139 @@ test('worker Mark as Complete displays Job Completion Success screen with real p
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('heading', { name: 'No current requests' })).toBeVisible();
   await expect(page.getByText('WC-CMP-1')).toBeVisible();
+});
+
+test('worker Payments dashboard defaults to Today and dynamically updates summary for Today, This Week, and This Month without stale overwrites', async ({ page }) => {
+  const nowIso = new Date().toISOString();
+  const periodPayloads = {
+    today: {
+      period: 'today',
+      period_earnings: 500,
+      gross_earnings: 2200,
+      today_earnings: 500,
+      weekly_earnings: 1200,
+      monthly_earnings: 2200,
+      commission_rate: 10,
+      commission_amount: 50,
+      net_earnings: 450,
+      paid_out_or_requested: 0,
+      eligible_for_payout: 450,
+      period_paid_jobs_count: 1,
+    },
+    week: {
+      period: 'week',
+      period_earnings: 1200,
+      gross_earnings: 2200,
+      today_earnings: 500,
+      weekly_earnings: 1200,
+      monthly_earnings: 2200,
+      commission_rate: 10,
+      commission_amount: 120,
+      net_earnings: 1080,
+      paid_out_or_requested: 0,
+      eligible_for_payout: 1080,
+      period_paid_jobs_count: 2,
+    },
+    month: {
+      period: 'month',
+      period_earnings: 2200,
+      gross_earnings: 2200,
+      today_earnings: 500,
+      weekly_earnings: 1200,
+      monthly_earnings: 2200,
+      commission_rate: 10,
+      commission_amount: 220,
+      net_earnings: 1980,
+      paid_out_or_requested: 0,
+      eligible_for_payout: 1980,
+      period_paid_jobs_count: 4,
+    },
+  };
+  let monthRequestCount = 0;
+
+  await page.addInitScript(() => localStorage.setItem('worker-connect.access-token', 'worker-payout-toggle-token'));
+  await page.route('**/api/auth/me', (route) => route.fulfill({
+    json: {
+      id: 'worker-1',
+      name: 'Arjun Worker',
+      role: 'worker',
+      worker_profile: { verification_status: 'Approved', is_available: true, category: 'Plumbing' },
+    },
+  }));
+  await page.route('**/api/worker/dashboard', (route) => route.fulfill({
+    json: {
+      jobs: [
+        { id: 'paid-today', code: 'WC-T1', service: 'Tap Fix', status: 'completed', payment_status: 'paid', payment_confirmed_at: nowIso, date: nowIso, amount: 500 },
+        { id: 'pending-job', code: 'WC-P1', service: 'Pipe Check', status: 'completed', payment_status: 'pending', date: nowIso, amount: 800 },
+      ],
+      is_available: true,
+      verification_status: 'Approved',
+      rejection_reason: null,
+      earnings_completed: 2200,
+      average_rating: 4.8,
+      review_count: 10,
+    },
+  }));
+  await page.route('**/api/notifications', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/worker/payouts*', async (route) => {
+    const url = new URL(route.request().url());
+    const period = url.searchParams.get('period') || 'today';
+    if (period === 'month') {
+      monthRequestCount += 1;
+      if (monthRequestCount === 2) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+    await route.fulfill({ json: { summary: periodPayloads[period] || periodPayloads.today, payouts: [] } });
+  });
+
+  await page.goto('/');
+  const report = page.locator('.worker-earnings-report');
+  const toggleGroup = report.getByRole('group', { name: 'Payment summary period' });
+  await expect(toggleGroup.getByRole('button', { name: 'Today' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(report.getByTestId('metric-verified-earnings')).toContainText('₹500');
+  await expect(report.getByTestId('metric-platform-commission')).toContainText('-₹50');
+  await expect(report.getByTestId('metric-net-earnings')).toContainText('₹450');
+  await expect(report.getByTestId('metric-eligible-payout')).toContainText('₹450');
+  await expect(report.getByTestId('period-paid-jobs-count')).toHaveText('1 paid jobs');
+
+  // Switch to This Week
+  await toggleGroup.getByRole('button', { name: 'This Week' }).click();
+  await expect(toggleGroup.getByRole('button', { name: 'This Week' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(report.getByTestId('metric-verified-earnings')).toContainText('₹1,200');
+  await expect(report.getByTestId('metric-platform-commission')).toContainText('-₹120');
+  await expect(report.getByTestId('metric-net-earnings')).toContainText('₹1,080');
+  await expect(report.getByTestId('metric-eligible-payout')).toContainText('₹1,080');
+  await expect(report.getByTestId('period-paid-jobs-count')).toHaveText('2 paid jobs');
+
+  // Switch to This Month
+  await toggleGroup.getByRole('button', { name: 'This Month' }).click();
+  await expect(toggleGroup.getByRole('button', { name: 'This Month' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(report.getByTestId('metric-verified-earnings')).toContainText('₹2,200');
+  await expect(report.getByTestId('metric-platform-commission')).toContainText('-₹220');
+  await expect(report.getByTestId('metric-net-earnings')).toContainText('₹1,980');
+  await expect(report.getByTestId('metric-eligible-payout')).toContainText('₹1,980');
+  await expect(report.getByTestId('period-paid-jobs-count')).toHaveText('4 paid jobs');
+
+  // Stale response check: trigger delayed This Month, then immediately click Today
+  await toggleGroup.getByRole('button', { name: 'This Week' }).click();
+  await expect(report.getByTestId('metric-verified-earnings')).toContainText('₹1,200');
+  await toggleGroup.getByRole('button', { name: 'This Month' }).click();
+  await toggleGroup.getByRole('button', { name: 'Today' }).click();
+  await expect(toggleGroup.getByRole('button', { name: 'Today' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(report.getByTestId('metric-verified-earnings')).toContainText('₹500');
+  await page.waitForTimeout(320);
+  await expect(report.getByTestId('metric-verified-earnings')).toContainText('₹500');
+
+  // Single-row horizontal toggle on desktop and mobile with no horizontal overflow
+  const toggleLayout = await toggleGroup.evaluate((el) => {
+    const buttons = Array.from(el.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
+    return {
+      firstTop: Math.round(buttons[0]?.top ?? 0),
+      lastTop: Math.round(buttons[buttons.length - 1]?.top ?? 0),
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
+  expect(Math.abs(toggleLayout.firstTop - toggleLayout.lastTop)).toBeLessThanOrEqual(4);
+  expect(toggleLayout.overflow).toBe(false);
 });

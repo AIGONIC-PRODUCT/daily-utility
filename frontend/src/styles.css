@@ -5057,11 +5057,64 @@ html[data-theme="dark"] .floating-categories-band {
   font-weight: 700;
 }
 
-.earnings-mini-grid {
+.payments-period-toggle {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 5px;
+  margin-bottom: 14px;
+  border-radius: 9999px;
+  background: var(--color-mint);
+  border: 1px solid var(--color-border);
+  width: 100%;
+  max-width: 440px;
+}
+
+.payments-period-toggle button {
+  min-height: 40px;
+  border: 0;
+  border-radius: 9999px;
+  padding: 0 12px;
+  background: var(--color-surface);
+  color: var(--color-navy);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 180ms ease, color 180ms ease, box-shadow 180ms ease;
+}
+
+.payments-period-toggle button:hover {
+  color: var(--color-primary-deep);
+}
+
+.payments-period-toggle button.selected {
+  background: var(--color-btn-primary-bg);
+  color: var(--color-btn-primary-text);
+  box-shadow: var(--color-btn-primary-shadow);
+}
+
+.report-heading-total {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+}
+
+.payments-updating-note {
+  font-size: 11px;
+  color: var(--color-muted);
+}
+
+.earnings-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 14px;
+  transition: opacity 150ms ease;
+}
+
+.earnings-mini-grid.is-loading {
+  opacity: 0.72;
 }
 
 .earnings-mini-grid > div {
@@ -5076,6 +5129,15 @@ html[data-theme="dark"] .floating-categories-band {
 .earnings-mini-grid small {
   font-size: 11px;
   color: var(--color-muted);
+}
+
+.report-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
 }
 
 .payout-actions-row {
@@ -5424,9 +5486,22 @@ html[data-theme="dark"] .worker-availability-switch.is-on .worker-switch-track {
   .promo-carousel {
     grid-template-columns: 1fr;
   }
+
+  .earnings-mini-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 767px) {
+  .payments-period-toggle {
+    max-width: none;
+  }
+
+  .payments-period-toggle button {
+    font-size: 12px;
+    padding: 0 8px;
+  }
+
   .floating-categories-band {
     padding: 22px 16px;
     border-radius: 20px;

@@ -48,9 +48,9 @@ export function setAccessToken(token: string): void {
   else localStorage.removeItem(TOKEN_KEY);
 }
 
-type ApiOptions = { method?: string; body?: unknown; token?: string; headers?: HeadersInit; skipAuth?: boolean };
+type ApiOptions = { method?: string; body?: unknown; token?: string; headers?: HeadersInit; skipAuth?: boolean; signal?: AbortSignal };
 
-export async function api<T>(path: string, { method = 'GET', body, token, headers = {}, skipAuth = false }: ApiOptions = {}): Promise<T> {
+export async function api<T>(path: string, { method = 'GET', body, token, headers = {}, skipAuth = false, signal }: ApiOptions = {}): Promise<T> {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const accessToken = skipAuth ? '' : (normalizeToken(token) || getAccessToken());
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
@@ -58,6 +58,7 @@ export async function api<T>(path: string, { method = 'GET', body, token, header
   try {
     response = await fetch(`${API_URL}${normalizedPath}`, {
       method,
+      signal,
       credentials: skipAuth ? 'omit' : 'include',
       headers: {
         ...(!isForm && body !== undefined ? { 'Content-Type': 'application/json' } : {}),
@@ -66,7 +67,10 @@ export async function api<T>(path: string, { method = 'GET', body, token, header
       },
       ...(body !== undefined ? { body: isForm ? body as FormData : JSON.stringify(body) } : {}),
     });
-  } catch {
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === 'AbortError') {
+      throw cause;
+    }
     throw new ApiError('Unable to connect to the server. Please try again.', 0, normalizedPath);
   }
   if (response.status === 204) return null as T;

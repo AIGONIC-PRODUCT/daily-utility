@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Banknote } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { api } from '../../services/api';
 import { Button, Status, Surface } from '../ui/primitives';
 import { tx } from '../../i18n';
 import type { Booking } from '../../features/types';
+
+type PaymentPeriod = 'today' | 'week' | 'month';
 
 interface PayoutItem {
   id: string;
@@ -18,6 +21,8 @@ interface PayoutItem {
 }
 
 interface PayoutSummary {
+  period?: PaymentPeriod;
+  period_earnings?: number;
   gross_earnings: number;
   today_earnings: number;
   weekly_earnings: number;
@@ -27,51 +32,99 @@ interface PayoutSummary {
   net_earnings: number;
   paid_out_or_requested: number;
   eligible_for_payout: number;
+  all_time_eligible_for_payout?: number;
+  period_paid_jobs_count?: number;
 }
+
+const PERIOD_OPTIONS: Array<{ key: PaymentPeriod; label: string }> = [
+  { key: 'today', label: 'Today' },
+  { key: 'week', label: 'This Week' },
+  { key: 'month', label: 'This Month' },
+];
 
 const money = (amount: number) => `₹${amount.toLocaleString('en-IN')}`;
 
+function getPeriodRange(period: PaymentPeriod, referenceDate = new Date()) {
+  const start = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
+  let end: Date;
+  if (period === 'today') {
+    end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1);
+  } else if (period === 'week') {
+    const daysSinceMonday = (start.getDay() + 6) % 7;
+    start.setDate(start.getDate() - daysSinceMonday);
+    end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7);
+  } else {
+    start.setDate(1);
+    end = new Date(start.getFullYear(), start.getMonth() + 1, 1);
+  }
+  return { start, end };
+}
+
 export function WorkerExtrasPanel({ jobs = [] }: { jobs?: Booking[] }) {
+  useTranslation();
   const [summary, setSummary] = useState<PayoutSummary | null>(null);
   const [payouts, setPayouts] = useState<PayoutItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [period, setPeriod] = useState<'week' | 'month'>('week');
+  const [period, setPeriod] = useState<PaymentPeriod>('today');
+  const requestVersionRef = useRef(0);
 
   const completedJobsCount = jobs.filter((job) => ['completed', 'closed'].includes(job.status)).length;
   const paidJobsCount = jobs.filter((job) => job.payment_status === 'paid').length;
 
   useEffect(() => {
     let active = true;
-    api<{ summary: PayoutSummary; payouts: PayoutItem[] }>('/worker/payouts')
+    const version = ++requestVersionRef.current;
+    const controller = new AbortController();
+    setLoading(true);
+    api<{ summary: PayoutSummary; payouts: PayoutItem[] }>(
+      `/worker/payouts?period=${encodeURIComponent(period)}`,
+      { signal: controller.signal },
+    )
       .then((res) => {
-        if (!active) return;
+        if (!active || version !== requestVersionRef.current) return;
         setSummary(res.summary);
         setPayouts(res.payouts || []);
       })
-      .catch(() => undefined)
+      .catch((cause) => {
+        if (!active || version !== requestVersionRef.current) return;
+        if (cause instanceof DOMException && cause.name === 'AbortError') return;
+        setSummary(null);
+      })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active && version === requestVersionRef.current) {
+          setLoading(false);
+        }
       });
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [jobs.length, completedJobsCount, paidJobsCount]);
+  }, [period, jobs.length, completedJobsCount, paidJobsCount]);
 
   const now = new Date();
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  if (period === 'week') {
-    const daysSinceMonday = (start.getDay() + 6) % 7;
-    start.setDate(start.getDate() - daysSinceMonday);
-  } else {
-    start.setDate(1);
-  }
+  const { start, end } = getPeriodRange(period, now);
 
   const completedJobsWithPayment = jobs.filter((job) => ['completed', 'closed'].includes(job.status));
   const paidJobs = completedJobsWithPayment.filter((job) => {
-    const jobDate = new Date(job.date);
-    return job.payment_status === 'paid' && jobDate >= start && jobDate <= now;
+    const timestamp = job.payment_confirmed_at || job.completed_at || job.date;
+    const jobDate = new Date(timestamp);
+    return job.payment_status === 'paid' && !Number.isNaN(jobDate.getTime()) && jobDate >= start && jobDate < end;
   });
-  const periodTotal = paidJobs.reduce((sum, job) => sum + job.amount, 0);
+
+  const fallbackGross = paidJobs.reduce((sum, job) => sum + job.amount, 0);
+  const commissionRate = summary?.commission_rate ?? 10;
+  const fallbackCommission = Math.round(fallbackGross * (commissionRate / 100) * 100) / 100;
+  const fallbackNet = Math.max(0, Math.round((fallbackGross - fallbackCommission) * 100) / 100);
+
+  const periodVerifiedEarnings = summary?.period_earnings ?? (
+    summary
+      ? (period === 'today' ? summary.today_earnings : period === 'week' ? summary.weekly_earnings : summary.monthly_earnings)
+      : fallbackGross
+  );
+  const periodCommission = summary ? summary.commission_amount : fallbackCommission;
+  const periodNet = summary ? summary.net_earnings : fallbackNet;
+  const periodEligible = summary ? summary.eligible_for_payout : fallbackNet;
+  const displayedPaidJobsCount = summary?.period_paid_jobs_count ?? paidJobs.length;
 
   const downloadReport = () => {
     const escape = (value: string | number) => `"${String(value).replaceAll('"', '""')}"`;
@@ -79,7 +132,7 @@ export function WorkerExtrasPanel({ jobs = [] }: { jobs?: Booking[] }) {
       ['Booking', 'Date', 'Service', 'Amount INR', 'Payment status'].map(escape).join(','),
       ...paidJobs.map((job) => [
         job.code,
-        new Date(job.date).toISOString(),
+        new Date(job.payment_confirmed_at || job.date).toISOString(),
         job.service,
         job.amount,
         job.payment_status || '',
@@ -102,26 +155,49 @@ export function WorkerExtrasPanel({ jobs = [] }: { jobs?: Booking[] }) {
             <h2><Banknote size={18} /> {tx('Payments')}</h2>
             <p>{tx('Only customer-confirmed or provider-verified payments are included.')}</p>
           </div>
-          <b>{money(periodTotal)}</b>
+          <div className="report-heading-total">
+            <b data-testid="worker-period-total">{money(periodVerifiedEarnings)}</b>
+            {loading && <small className="payments-updating-note" role="status">{tx('Updating…')}</small>}
+          </div>
         </div>
 
-        {summary && (
-          <div className="earnings-mini-grid">
-            <div><small>{tx("Today's earnings")}</small><b>{money(summary.today_earnings)}</b></div>
-            <div><small>{tx('This week')}</small><b>{money(summary.weekly_earnings)}</b></div>
-            <div><small>{tx('This month')}</small><b>{money(summary.monthly_earnings)}</b></div>
-            <div><small>{tx('Platform commission')} ({summary.commission_rate}%)</small><b>-{money(summary.commission_amount)}</b></div>
-            <div><small>{tx('Net verified earnings')}</small><b>{money(summary.net_earnings)}</b></div>
-            <div><small>{tx('Eligible for payout')}</small><b>{money(summary.eligible_for_payout)}</b></div>
-          </div>
-        )}
+        <div className="payments-period-toggle" role="group" aria-label={tx('Payment summary period')}>
+          {PERIOD_OPTIONS.map((option) => (
+            <button
+              key={option.key}
+              type="button"
+              className={period === option.key ? 'selected' : ''}
+              aria-pressed={period === option.key}
+              onClick={() => setPeriod(option.key)}
+            >
+              {tx(option.label)}
+            </button>
+          ))}
+        </div>
 
-        <div className="report-controls" role="group" aria-label={tx('Earnings report period')}>
-          <Button kind={period === 'week' ? 'primary' : 'secondary'} aria-pressed={period === 'week'} onClick={() => setPeriod('week')}>{tx('This week')}</Button>
-          <Button kind={period === 'month' ? 'primary' : 'secondary'} aria-pressed={period === 'month'} onClick={() => setPeriod('month')}>{tx('This month')}</Button>
+        <div className={`earnings-mini-grid ${loading ? 'is-loading' : ''}`} aria-busy={loading}>
+          <div data-testid="metric-verified-earnings">
+            <small>{tx('Total Verified Earnings')}</small>
+            <b>{money(periodVerifiedEarnings)}</b>
+          </div>
+          <div data-testid="metric-platform-commission">
+            <small>{tx('Platform Commission')} ({commissionRate}%)</small>
+            <b>-{money(periodCommission)}</b>
+          </div>
+          <div data-testid="metric-net-earnings">
+            <small>{tx('Net Verified Earnings')}</small>
+            <b>{money(periodNet)}</b>
+          </div>
+          <div data-testid="metric-eligible-payout">
+            <small>{tx('Eligible for Payout')}</small>
+            <b>{money(periodEligible)}</b>
+          </div>
+        </div>
+
+        <div className="report-controls">
+          <small data-testid="period-paid-jobs-count">{tx('{{count}} paid jobs', { count: displayedPaidJobsCount })}</small>
           <Button kind="secondary" onClick={downloadReport}>{tx('Download CSV')}</Button>
         </div>
-        <small>{tx('{{count}} paid jobs', { count: paidJobs.length })}</small>
 
         {!loading && completedJobsWithPayment.length === 0 && payouts.length === 0 ? (
           <div className="worker-payments-empty" role="status">
@@ -134,7 +210,7 @@ export function WorkerExtrasPanel({ jobs = [] }: { jobs?: Booking[] }) {
               <li key={job.id}>
                 <span>
                   <b>{job.service} · {money(job.amount)}</b>
-                  <small>{job.code} · {new Date(job.date).toLocaleDateString('en-IN', { dateStyle: 'medium' })}</small>
+                  <small>{job.code} · {new Date(job.payment_confirmed_at || job.date).toLocaleDateString('en-IN', { dateStyle: 'medium' })}</small>
                 </span>
                 <Status value={job.payment_status || 'unpaid'} />
               </li>

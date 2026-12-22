@@ -3,8 +3,9 @@ import hashlib
 import hmac
 import json
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy import create_engine, func, select
@@ -26,6 +27,7 @@ from app.endpoint.v1.payments.router import (
     verify_payment,
     worker_confirm_cash_received,
 )
+from app.endpoint.v1.workers.router import list_worker_payouts
 from app.models import Booking, Invoice, Notification, PaymentOrder, PaymentRefund, PaymentWebhookEvent, Service, User
 from app.schemas import InvoicePlatformFeeUpdate, PaymentFailureRequest, PaymentVerification, RefundCreate
 
@@ -474,6 +476,110 @@ class PaymentFlowTests(unittest.TestCase):
                 self.agency,
             )
         self.assertEqual(error.exception.status_code, 409)
+
+
+class WorkerPayoutPeriodTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(self.engine)
+        self.db = Session(self.engine)
+        self.customer = User(
+            id="cust-period-1",
+            name="Customer One",
+            email="cust.period@workerconnect.local",
+            mobile="+919700000001",
+            role="customer",
+        )
+        self.worker = User(
+            id="wrk-period-1",
+            name="Worker One",
+            email="wrk.period@workerconnect.local",
+            mobile="+919700000002",
+            role="worker",
+        )
+        self.service = Service(
+            id=201,
+            name="AC Tune-Up",
+            category="AC & Appliances",
+            worker_category="AC & Appliances",
+            base_price=500,
+        )
+        self.db.add_all([self.customer, self.worker, self.service])
+        self.db.commit()
+
+    def tearDown(self):
+        self.db.close()
+        self.engine.dispose()
+
+    def _add_booking_invoice(self, suffix: str, status: str, inv_status: str, total: float, paid_at_local: datetime):
+        b = Booking(
+            id=f"b-{suffix}",
+            code=f"WC-{suffix}",
+            customer_id=self.customer.id,
+            worker_id=self.worker.id,
+            service_id=self.service.id,
+            scheduled_at=paid_at_local.astimezone(timezone.utc) - timedelta(hours=2),
+            address="12 Main Rd",
+            base_amount=total,
+            payment_status=inv_status if inv_status != "unpaid" else "pending",
+            payment_confirmed_at=paid_at_local.astimezone(timezone.utc) if inv_status == "paid" else None,
+            status=status,
+        )
+        inv = Invoice(
+            id=f"inv-{suffix}",
+            invoice_number=f"INV-{suffix}",
+            booking_id=b.id,
+            base_amount=total,
+            approved_addons=[],
+            platform_fee_amount=0,
+            total_amount=total,
+            payment_status=inv_status,
+            payment_method="online",
+            paid_at=paid_at_local.astimezone(timezone.utc) if inv_status == "paid" else None,
+        )
+        self.db.add_all([b, inv])
+        self.db.commit()
+
+    def test_period_filtering_commission_net_and_exclusions_in_app_timezone(self):
+        ist = ZoneInfo("Asia/Kolkata")
+        # Wednesday Dec 23, 2026 11:00 IST
+        fixed_now_ist = datetime(2026, 12, 23, 11, 0, tzinfo=ist)
+        # Paid 00:30 IST on Dec 23 (19:00 UTC on Dec 22 -> crosses UTC day, still Today in IST!)
+        self._add_booking_invoice("today", "completed", "paid", 500.0, datetime(2026, 12, 23, 0, 30, tzinfo=ist))
+        # Paid Monday Dec 21 10:00 IST -> This Week & This Month, NOT Today
+        self._add_booking_invoice("week", "closed", "paid", 700.0, datetime(2026, 12, 21, 10, 0, tzinfo=ist))
+        # Paid Dec 5 15:00 IST -> This Month only
+        self._add_booking_invoice("month", "completed", "paid", 1000.0, datetime(2026, 12, 5, 15, 0, tzinfo=ist))
+        # Paid Nov 28 15:00 IST -> Prior month (excluded from all 3 periods)
+        self._add_booking_invoice("old", "completed", "paid", 400.0, datetime(2026, 11, 28, 15, 0, tzinfo=ist))
+        # Unpaid / pending / failed / refunded bookings paid today MUST be excluded
+        self._add_booking_invoice("pending", "completed", "pending", 900.0, datetime(2026, 12, 23, 9, 0, tzinfo=ist))
+        self._add_booking_invoice("failed", "completed", "failed", 800.0, datetime(2026, 12, 23, 9, 15, tzinfo=ist))
+        self._add_booking_invoice("refunded", "completed", "refunded", 600.0, datetime(2026, 12, 23, 9, 30, tzinfo=ist))
+
+        with patch("app.endpoint.v1.workers.router.now_utc", return_value=fixed_now_ist.astimezone(timezone.utc)):
+            today_res = list_worker_payouts(period="today", db=self.db, worker=self.worker)["summary"]
+            week_res = list_worker_payouts(period="week", db=self.db, worker=self.worker)["summary"]
+            month_res = list_worker_payouts(period="month", db=self.db, worker=self.worker)["summary"]
+
+        self.assertEqual(today_res["period_earnings"], 500.0)
+        self.assertEqual(today_res["commission_amount"], 50.0)
+        self.assertEqual(today_res["net_earnings"], 450.0)
+        self.assertEqual(today_res["eligible_for_payout"], 450.0)
+        self.assertEqual(today_res["period_paid_jobs_count"], 1)
+
+        self.assertEqual(week_res["period_earnings"], 1200.0)
+        self.assertEqual(week_res["commission_amount"], 120.0)
+        self.assertEqual(week_res["net_earnings"], 1080.0)
+        self.assertEqual(week_res["eligible_for_payout"], 1080.0)
+        self.assertEqual(week_res["period_paid_jobs_count"], 2)
+
+        self.assertEqual(month_res["period_earnings"], 2200.0)
+        self.assertEqual(month_res["commission_amount"], 220.0)
+        self.assertEqual(month_res["net_earnings"], 1980.0)
+        self.assertEqual(month_res["eligible_for_payout"], 1980.0)
+        self.assertEqual(month_res["period_paid_jobs_count"], 3)
+        self.assertEqual(month_res["gross_earnings"], 2600.0)
 
 
 if __name__ == "__main__":

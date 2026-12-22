@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     app_name: str = "Daily Utility API"
     app_env: str = "development"
     api_prefix: str = "/api"
+    app_timezone: str = "Asia/Kolkata"
     database_url: str = "sqlite:///./worker_connect_dev.db"
     jwt_secret: str = "change-this-development-secret-before-deployment"
     jwt_algorithm: str = "HS256"

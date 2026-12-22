@@ -845,5 +845,14 @@
   "Loading completed job summary…": "पूर्ण कार्य सारांश लोड हो रहा है…",
   "Fetching confirmed booking details.": "पुष्ट बुकिंग विवरण प्राप्त किए जा रहे हैं।",
   "Job summary unavailable": "कार्य सारांश उपलब्ध नहीं है",
-  "Could not load completed booking details.": "पूर्ण बुकिंग विवरण लोड नहीं हो सके।"
+  "Could not load completed booking details.": "पूर्ण बुकिंग विवरण लोड नहीं हो सके।",
+  "Today": "आज",
+  "This Week": "इस सप्ताह",
+  "This Month": "इस महीने",
+  "Payment summary period": "भुगतान सारांश अवधि",
+  "Total Verified Earnings": "कुल सत्यापित कमाई",
+  "Platform Commission": "प्लेटफ़ॉर्म कमीशन",
+  "Net Verified Earnings": "शुद्ध सत्यापित कमाई",
+  "Eligible for Payout": "पेआउट के लिए पात्र",
+  "Updating…": "अपडेट हो रहा है…"
 }
