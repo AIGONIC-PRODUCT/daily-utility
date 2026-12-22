@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion } from 'framer-motion';
 import { Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Activity, ArrowDown, ArrowLeft, ArrowRight, Bell, Bot, BriefcaseBusiness, CalendarDays, Camera, Check, ChevronRight, Clock3, Copy, CreditCard, ExternalLink, Eye, FileText, Headphones, Heart, Home, LogOut, MapPin, MessageSquare, Mic, Moon, Phone, Plus, RefreshCw, RotateCcw, Search, Settings, Share2, ShieldCheck, ShoppingBag, Sparkles, Star, Trash2, Upload, UserRound, Users, Volume2, Wrench, X } from 'lucide-react';
+import { AlertTriangle, Activity, ArrowDown, ArrowLeft, ArrowRight, Bell, Bot, BriefcaseBusiness, CalendarDays, Camera, Check, ChevronRight, Clock3, Copy, CreditCard, ExternalLink, Eye, FileText, Headphones, Home, LogOut, MapPin, MessageSquare, Mic, Moon, Phone, RefreshCw, RotateCcw, Search, Settings, Share2, ShieldCheck, Sparkles, Star, Trash2, Upload, UserRound, Users, Volume2, Wrench, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import { API_URL, ApiError, TOKEN_KEY, api, download, getAccessToken, getCurrentCoordinates, isUnauthorizedError, reverseGeocodeAddress, setAccessToken, subscribeUnauthorized } from './services/api';
@@ -24,6 +24,7 @@ import { LanguageToggle } from './components/ui/LanguageToggle';
 import { HomeLiveLocationBar, TopLocationChip } from './components/ui/LiveLocationControl';
 import { startLiveLocationTracking } from './features/location/live-location-store';
 import { SplashScreen } from './screens/SplashScreen';
+import { VoiceAssistantMode, type VoiceTurnResult } from './components/organisms/VoiceAssistantMode';
 import type { SavedAddress } from './components/organisms/ProfileAddresses';
 
 const BookingLocationMap = lazy(() => import('./components/organisms/BookingLocationMap').then((module) => ({ default: module.BookingLocationMap })));
@@ -38,11 +39,11 @@ const ProfileAddresses = lazy(() => import('./components/organisms/ProfileAddres
 const RefundManager = lazy(() => import('./components/organisms/RefundManager').then((module) => ({ default: module.RefundManager })));
 const AdminLogin = lazy(() => import('./components/organisms/AdminLogin').then((module) => ({ default: module.AdminLogin })));
 const FloatingCategories = lazy(() => import('./components/organisms/FloatingCategories').then((module) => ({ default: module.FloatingCategories })));
-const MultiServiceCartSheet = lazy(() => import('./components/organisms/MultiServiceCartSheet').then((module) => ({ default: module.MultiServiceCartSheet })));
 const WorkerExtrasPanel = lazy(() => import('./components/organisms/WorkerExtrasPanel').then((module) => ({ default: module.WorkerExtrasPanel })));
 const BookingEnhancements = lazy(() => import('./components/organisms/BookingEnhancements').then((module) => ({ default: module.BookingEnhancements })));
 const AgencyAdminExtras = lazy(() => import('./components/organisms/AgencyAdminWorkspace').then((module) => ({ default: module.AgencyAdminExtras })));
 const SharedBookingTracking = lazy(() => import('./components/organisms/SharedBookingTracking').then((module) => ({ default: module.SharedBookingTracking })));
+const JobCompletionSuccess = lazy(() => import('./components/organisms/JobCompletionSuccess').then((module) => ({ default: module.JobCompletionSuccess })));
 
 const photo = (name: string) => new URL(`./assets/figma/${name}`, import.meta.url).href;
 const money = (amount: number) => `₹${amount.toLocaleString('en-IN')}`;
@@ -146,8 +147,6 @@ function App() {
   const role = user?.role === 'worker' ? 'worker' : 'customer';
   const links = user?.role === 'agency' ? agencyLinks : role === 'worker' ? workerLinks : customerLinks;
   const [chatOpen, setChatOpen] = useState(false);
-  const [cartOpen, setCartOpen] = useState(false);
-  const cartCount = useCartStore((state) => state.items.reduce((sum, item) => sum + item.quantity, 0));
   const { theme } = useThemeStore();
   const online = useOnlineStatus();
   const notificationQuery = useQuery({
@@ -288,7 +287,7 @@ function App() {
         <div className="side-help"><span className="help-icon"><Headphones size={19} /></span><b>{tx('Need a hand?')}</b><small>{tx('We’re here to help.')}</small><button onClick={() => setChatOpen(true)}>{tx('Visit help centre')} <ArrowRight size={14} /></button></div>
         <button className="profile-mini" onClick={() => navigate('/profile')}><span className="avatar">{initials(user?.name)}</span><span><b>{user?.name || 'Guest'}</b><small>{titleCase(user?.role || 'visitor')}</small></span><ChevronRight size={16} /></button>
       </aside>
-      <header className="topbar"><div className="topbar-left">{!isHomePage && <IconButton className="page-back-button" label="Go back" onClick={goBack}><ArrowLeft/></IconButton>}<span className="breadcrumb">{tx(titleCase(location.pathname.split('/')[1] || 'Home'))}</span></div><div className="topbar-actions"><TopLocationChip />{role === 'customer' && <IconButton label="Open multi-service cart" onClick={() => setCartOpen(true)}><ShoppingBag />{cartCount > 0 && <i className="badge-dot" />}</IconButton>}<LanguageToggle showToast /><ThemeToggle /><IconButton label={unreadNotificationCount ? `Open notifications, ${unreadNotificationCount} unread` : 'Open notifications'} onClick={() => navigate('/notifications')}><Bell />{unreadNotificationCount > 0 && <i className="badge-dot" />}</IconButton><button className="top-avatar" onClick={() => navigate('/profile')}><span aria-hidden="true">{initials(user?.name)}</span><span className="sr-only">Open profile</span></button></div></header>
+      <header className="topbar"><div className="topbar-left">{!isHomePage && <IconButton className="page-back-button" label="Go back" onClick={goBack}><ArrowLeft/></IconButton>}<span className="breadcrumb">{tx(titleCase(location.pathname.split('/')[1] || 'Home'))}</span></div><div className="topbar-actions"><TopLocationChip /><LanguageToggle showToast /><ThemeToggle /><IconButton label={unreadNotificationCount ? `Open notifications, ${unreadNotificationCount} unread` : 'Open notifications'} onClick={() => navigate('/notifications')}><Bell />{unreadNotificationCount > 0 && <i className="badge-dot" />}</IconButton><button className="top-avatar" onClick={() => navigate('/profile')}><span aria-hidden="true">{initials(user?.name)}</span><span className="sr-only">Open profile</span></button></div></header>
     </>}
     <main className={`${isAuth ? 'auth-main' : 'main-content'}${['/register', '/login'].includes(location.pathname) ? ' is-register-split' : ''}`}>
       <AnimatePresence mode="wait"><m.div key={location.pathname} variants={pageVariants} initial={reduced ? 'reducedInitial' : 'initial'} animate={reduced ? 'reducedAnimate' : 'animate'} exit={reduced ? 'reducedExit' : 'exit'}>
@@ -298,7 +297,7 @@ function App() {
           <Route path="/splash" element={<SplashScreen logo={photo('logo.webp')} />} /><Route path="/onboarding" element={<Onboarding />} /><Route path="/forgot-password" element={<Navigate to="/login" replace />} />
           <Route path="/" element={user?.role === 'agency' ? <AgencyDashboard /> : user?.role === 'worker' ? <WorkerDashboard user={user} /> : <HomeScreen />} />
           <Route path="/services" element={<Services />} /><Route path="/service/:id" element={<ServiceDetail />} /><Route path="/jobs" element={<WorkerDashboard user={user} />} />
-          <Route path="/bookings" element={<Bookings />} /><Route path="/booking/:id" element={<BookingDetail />} />
+          <Route path="/bookings" element={<Bookings />} /><Route path="/booking/:id" element={<BookingDetail />} /><Route path="/booking/:id/completed" element={<JobCompletionSuccess />} />
           <Route path="/track/:token" element={<SharedBookingTracking />} />
           <Route path="/notifications" element={<Notifications user={user} />} /><Route path="/profile" element={<Profile user={user} onLogout={logout} />} />
           <Route path="/workers" element={<WorkerApproval />} /><Route path="/analytics" element={<AgencyAnalytics />} />
@@ -313,7 +312,6 @@ function App() {
     </main>
     {!isAuth && <nav className="bottom-nav" aria-label={tx('Mobile navigation')}>{links.map(({ to, label, icon: Icon }) => <NavLink end={to === '/'} to={to} key={to} className={({ isActive }) => `bottom-link ${isActive ? 'active' : ''}`}><span><Icon size={20} /></span><small>{tx(label)}</small></NavLink>)}</nav>}
     {!isAuth && <button className="support-fab" aria-label={tx('Help')} title={tx('Open Daily Utility Assistant')} onClick={() => setChatOpen(true)}><Headphones size={20} /><span>{tx('Help')}</span></button>}
-    <BottomSheet open={cartOpen} onOpenChange={setCartOpen} title={tx('Multi-service cart')}><Suspense fallback={<p>{tx('Loading cart…')}</p>}><MultiServiceCartSheet onDone={() => setCartOpen(false)} /></Suspense></BottomSheet>
   </div>
   {chatOpen && <Assistant user={user} onNavigate={() => setChatOpen(false)} onClose={() => setChatOpen(false)} />}
   </LazyMotion>;
@@ -412,40 +410,24 @@ function HomeScreen() {
 }
 function SectionHeader({ title, action, onAction }: { title: string; action: string; onAction: () => void }) { return <div className="section-header"><h2>{tx(title)}</h2><button onClick={onAction}>{tx(action)}<ArrowRight size={15} /></button></div>; }
 function useServices() { return useQuery<Service[]>({ queryKey: ['services'], queryFn: () => api<Service[]>('/services') }); }
-function ServiceCard({ service, imageUrl, showCart = false }: { service: Service; imageUrl?: string; showCart?: boolean }) {
+function ServiceCard({ service, imageUrl }: { service: Service; imageUrl?: string }) {
   useTranslation();
   const navigate = useNavigate();
-  const { addItem, compareIds, toggleCompare, wishlistIds, toggleWishlist } = useCartStore();
-  const isCompared = compareIds.includes(service.id);
-  const isWishlisted = wishlistIds.includes(service.id);
   const resolvedImage = imageUrl || getServiceImage(service);
   return (
-    <div className="service-card-wrap">
-      <button className="service-card" onClick={() => navigate(`/service/${service.id}`)}>
-        <div className="service-card-media">
-          <img src={resolvedImage} alt={tx(service.name)} loading="lazy" />
-        </div>
-        <span className="service-card-body">
-          <b>{tx(service.name)}</b>
-          {service.description && <p className="service-card-desc">{tx(service.description)}</p>}
-          <span className="rating"><Star size={14} fill="currentColor" /> {service.review_count ? service.rating : '0.0'} <i>({tx('{{count}} reviews', { count: service.review_count || 0 })})</i></span>
-          <strong>{service.is_free ? tx('Free') : `${tx('From')} ${money(service.base_price)}`}</strong>
-        </span>
-      </button>
-      {showCart && (
-        <div className="service-card-footer-actions">
-          <button type="button" className="mini-pill-btn" onClick={() => { addItem(service); toast.success(tx('{{name}} added to cart.', { name: tx(service.name) })); }}>
-            <Plus size={13} /> {tx('Add to cart')}
-          </button>
-          <button type="button" className={`mini-pill-btn ${isWishlisted ? 'selected' : ''}`} onClick={() => { toggleWishlist(service.id); toast.success(tx(isWishlisted ? 'Removed from wishlist.' : 'Added to wishlist.')); }}>
-            <Heart size={13} fill={isWishlisted ? 'currentColor' : 'none'} /> {tx(isWishlisted ? 'Wishlisted' : 'Add to Wishlist')}
-          </button>
-          <button type="button" className={`mini-pill-btn ${isCompared ? 'selected' : ''}`} onClick={() => toggleCompare(service.id)}>
-            {tx(isCompared ? 'Comparing' : 'Compare')}
-          </button>
-        </div>
-      )}
-    </div>
+    <button className="service-card" onClick={() => navigate(`/service/${service.id}`)}>
+      <div className="service-card-media">
+        <img src={resolvedImage} alt={tx(service.name)} loading="lazy" />
+      </div>
+      <span className="service-card-body">
+        <b>{tx(service.name)}</b>
+        {service.description && <p className="service-card-desc">{tx(service.description)}</p>}
+        {(service.review_count ?? 0) > 0 && (
+          <span className="rating"><Star size={14} fill="currentColor" /> {service.rating} <i>({tx('{{count}} reviews', { count: service.review_count ?? 0 })})</i></span>
+        )}
+        <strong>{service.is_free ? tx('Free') : `${tx('From')} ${money(service.base_price)}`}</strong>
+      </span>
+    </button>
   );
 }
 function Services() {
@@ -455,7 +437,7 @@ function Services() {
  const filter=params.get('category')||'All';
  const subFilter=params.get('subcategory')||'All';
  const [q,setQ]=useState(params.get('q')||'');
- const { compareIds, toggleCompare, addRecentSearch } = useCartStore();
+ const { addRecentSearch } = useCartStore();
  const locationQuery=params.get('location')||'';
  const serviceQuery=useQuery({
    queryKey:['services',locationQuery],
@@ -483,7 +465,6 @@ function Services() {
  const availableAiIds=new Set(catalogServices.map((service)=>service.id));
  const needle=q.toLowerCase();
  const services=(aiResults||catalogServices).filter((service)=>(aiResults===null||availableAiIds.has(service.id))&&(filter==='All'||service.category===filter)&&(subFilter==='All'||!service.subcategory||service.subcategory===subFilter)&&(aiResults!==null||!q||`${service.name} ${tx(service.name)} ${service.category} ${tx(service.category)} ${service.subcategory||''} ${tx(service.subcategory||'')} ${service.description} ${tx(service.description)}`.toLowerCase().includes(needle)));
- const comparedServices = catalogServices.filter((s) => compareIds.includes(s.id));
  return <div className="screen-stack services-screen-stack">
    <div className="search-wrap catalog-search"><Search size={18}/><input aria-label={tx('Search all services')} value={q} onChange={(event)=>{setQ(event.target.value);setAiResults(null);setSummary('');}} onKeyDown={(event)=>event.key==='Enter'&&void runSearch()} placeholder={tx('Search plumbing, cleaning...')}/><IconButton label={tx(searching?'Searching':'Search with AI')} onClick={()=>void runSearch()} disabled={searching}><Sparkles size={17}/></IconButton></div>
    {locationQuery && (
@@ -494,24 +475,8 @@ function Services() {
    )}
    {serviceQuery.error&&<p role="alert" className="form-error">{serviceQuery.error instanceof Error?serviceQuery.error.message:tx('Could not load services.')}</p>}
    {summary&&<p className="search-summary" role="status">{summary}</p>}
-   {comparedServices.length >= 2 && (
-     <Surface className="service-compare-panel">
-       <div className="section-header"><h2>{tx('Service comparison')}</h2></div>
-       <div className="compare-grid">
-         {comparedServices.map((s) => (
-           <div className="compare-col" key={s.id}>
-             <b>{tx(s.name)}</b>
-             <small>{tx(s.category)} · {tx(s.duration || '1 hr')}</small>
-             <strong>{s.is_free ? tx('Free') : money(s.base_price)}</strong>
-             <span>★ {s.rating || '0.0'}</span>
-             <button type="button" className="decline-link" onClick={() => toggleCompare(s.id)}>{tx('Remove')}</button>
-           </div>
-         ))}
-       </div>
-     </Surface>
-   )}
    {serviceQuery.isFetching&&<p role="status">{tx('Loading services…')}</p>}
-   <m.div className="service-grid catalog-grid" variants={listVariants} initial={reduced ? false : 'hidden'} animate="visible">{services.map((service)=><m.div key={service.id} variants={itemVariants}><ServiceCard service={service} imageUrl={serviceImageMap.get(service.id) || getServiceImage(service)} showCart /></m.div>)}</m.div>
+   <m.div className="service-grid catalog-grid" variants={listVariants} initial={reduced ? false : 'hidden'} animate="visible">{services.map((service)=><m.div key={service.id} variants={itemVariants}><ServiceCard service={service} imageUrl={serviceImageMap.get(service.id) || getServiceImage(service)} /></m.div>)}</m.div>
    {services.length===0&&!serviceQuery.isFetching&&<EmptyState title="No services match" detail="Try a different search or category."/>}
  </div>;
 }
@@ -525,7 +490,7 @@ function ServiceDetail() {
   if (isPending) return <div className="screen-stack"><PageTitle eyebrow="SERVICE DETAILS" title="Loading service…" description="Checking the current service catalogue."/><SkeletonList/></div>;
   if (error) return <div className="screen-stack"><PageTitle eyebrow="SERVICE DETAILS" title="Service unavailable" description={error.message}/><Button onClick={() => navigate('/services')}>{tx('Browse services')}</Button></div>;
   if (!service) return <EmptyState title="Service not found" detail="This service may have been removed from the catalogue." action={<Button onClick={() => navigate('/services')}>{tx('Browse services')}</Button>} />;
-  return <div className="screen-stack"><button className="back-link" onClick={() => navigate('/services')}><ArrowLeft size={17}/> {tx('All services')}</button><div className="detail-hero"><img src={getServiceImage(service)} alt={tx(service.name)} fetchPriority="high"/><div><span className="eyebrow">{tx(service.category)}</span><h1>{tx(service.name)}</h1><p>{tx(service.description)}</p><span className="rating"><Star size={15} fill="currentColor"/>{service.review_count ? service.rating : tx('New')} <i>({tx('{{count}} reviews', { count: service.review_count || 0 })})</i></span></div></div><div className="two-column"><Surface><h2>{tx('What’s included')}</h2><ul className="included-list"><li><Check/> {tx('Skilled, verified professional')}</li><li><Check/> {tx('Upfront pricing before work begins')}</li><li><Check/> {tx('Support throughout your booking')}</li></ul></Surface><Surface><span className="eyebrow">{tx(service.is_free?'NO CHARGE':'STARTING FROM')}</span><h2>{service.is_free?tx('Free'):`${money(service.base_price)} / ${tx('visit')}`}</h2><p>{tx(service.is_free?'This service is offered at no charge.':'Final price depends on the work required. Your professional confirms any changes first.')}</p><Button onClick={() => setSheet(true)}>{tx('Book this service')} <ArrowRight size={16}/></Button></Surface></div><BottomSheet open={sheet} onOpenChange={setSheet} title={tx('Choose a time')}><BookingRequest service={service} onDone={() => setSheet(false)}/></BottomSheet></div>;
+  return <div className="screen-stack"><button className="back-link" onClick={() => navigate('/services')}><ArrowLeft size={17}/> {tx('All services')}</button><div className="detail-hero"><img src={getServiceImage(service)} alt={tx(service.name)} fetchPriority="high"/><div><span className="eyebrow">{tx(service.category)}</span><h1>{tx(service.name)}</h1><p>{tx(service.description)}</p>{(service.review_count ?? 0) > 0 && <span className="rating"><Star size={15} fill="currentColor"/>{service.rating} <i>({tx('{{count}} reviews', { count: service.review_count ?? 0 })})</i></span>}</div></div><div className="two-column"><Surface><h2>{tx('What’s included')}</h2><ul className="included-list"><li><Check/> {tx('Skilled, verified professional')}</li><li><Check/> {tx('Upfront pricing before work begins')}</li><li><Check/> {tx('Support throughout your booking')}</li></ul></Surface><Surface><span className="eyebrow">{tx(service.is_free?'NO CHARGE':'STARTING FROM')}</span><h2>{service.is_free?tx('Free'):`${money(service.base_price)} / ${tx('visit')}`}</h2><p>{tx(service.is_free?'This service is offered at no charge.':'Final price depends on the work required. Your professional confirms any changes first.')}</p><Button onClick={() => setSheet(true)}>{tx('Book this service')} <ArrowRight size={16}/></Button></Surface></div><BottomSheet open={sheet} onOpenChange={setSheet} title={tx('Choose a time')}><BookingRequest service={service} onDone={() => setSheet(false)}/></BottomSheet></div>;
 }
 function PageTitle({eyebrow,title,description}:{eyebrow:string;title:string;description:string}) { return <header className="page-title"><span className="eyebrow">{tx(eyebrow)}</span><h1>{tx(title)}</h1><p>{tx(description)}</p></header>; }
 function BookingRequest({service,onDone}:{service:Service;onDone:()=>void}) {
@@ -701,6 +666,7 @@ function BookingDetail() {
   const navigate = useNavigate();
   const location = useLocation();
   const { id = '' } = useParams();
+  const queryClient = useQueryClient();
   const { user, clearSession } = useAuthStore();
   const [booking, setBooking] = useState<Booking | null>(null);
   const [invoice, setInvoice] = useState<InvoiceDetail | null>(null);
@@ -741,6 +707,7 @@ function BookingDetail() {
     expires_at: string;
   } | null>(null);
   const platformFeeSubmitLockRef = useRef(false);
+  const statusSubmitLockRef = useRef(false);
   const refreshVersionRef = useRef(0);
   const paymentStatusQuery = useQuery({
     queryKey: ['payment-status', id],
@@ -909,18 +876,29 @@ function BookingDetail() {
   }, [id]);
 
   const updateStatus = async (status: string, method = 'PATCH') => {
-    if (!booking) return;
+    if (!booking || busy || statusSubmitLockRef.current) return;
+    statusSubmitLockRef.current = true;
     setBusy(true);
     setError('');
     try {
-      await api(`/bookings/${booking.id}/${method === 'POST' ? status : 'status'}`, {
+      const updated = await api<Booking>(`/bookings/${booking.id}/${method === 'POST' ? status : 'status'}`, {
         method,
         ...(method === 'PATCH' ? { body: { status } } : {}),
       });
-      await refresh();
+      if (updated && updated.id) {
+        applyBookingUpdate(updated);
+      } else {
+        await refresh();
+      }
+      void queryClient.invalidateQueries({ queryKey: ['worker-dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      if (status === 'completed' && updated?.status === 'completed' && user?.role === 'worker') {
+        navigate(`/booking/${encodeURIComponent(booking.id)}/completed`, { state: { booking: updated } });
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not update this booking.');
     } finally {
+      statusSubmitLockRef.current = false;
       setBusy(false);
     }
   };
@@ -2314,34 +2292,42 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
   };
   const [messages, setMessages] = useState<AssistantBubble[]>([initialWelcome]);
   const [input, setInput] = useState('');
-  const [listening, setListening] = useState(false);
+  const [voiceMode, setVoiceMode] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const previousFocus = document.activeElement as HTMLElement | null;
     dialogRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+        }
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
       previousFocus?.focus?.();
     };
   }, [onClose]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages, busy]);
+  }, [messages, busy, voiceMode]);
 
   const openPath = (path: string) => {
     navigate(path);
     onNavigate();
   };
 
-  const send = async (prompt = input) => {
+  const send = async (prompt = input): Promise<VoiceTurnResult> => {
     const text = prompt.trim();
-    if (!text || busy) return;
+    if (!text || busy) return { reply: '' };
     const history = messages
       .slice(1)
       .slice(-12)
@@ -2390,21 +2376,25 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
       if (requiresAgency && user?.role !== 'agency') page = undefined;
       if (page === 'jobs' && user?.role !== 'worker') page = undefined;
       const reply = response.reply || response.response || response.message || tx('I am here to help with your Daily Utility account.');
+      const actions = response.actions?.length ? response.actions : undefined;
       setMessages((items) => [
         ...items,
         {
           from: 'assistant',
           text: reply,
           quickReplies: response.quick_replies?.length ? response.quick_replies : undefined,
-          actions: response.actions?.length ? response.actions : undefined,
+          actions,
         },
       ]);
       if (page && routePaths[page]) {
         openPath(routePaths[page]);
+        return { reply, actions, navigated: true };
       }
+      return { reply, actions, navigated: false };
     } catch (cause) {
       if (localRoute) {
-        setMessages((items) => [...items, { from: 'assistant', text: tx(localRoute[2]) }]);
+        const fallbackReply = tx(localRoute[2]);
+        setMessages((items) => [...items, { from: 'assistant', text: fallbackReply }]);
         const localPaths: Record<string, string> = {
           services: '/services',
           bookings: '/bookings',
@@ -2415,20 +2405,24 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
         };
         if (localRoute[1] !== 'jobs' || user?.role === 'worker') {
           openPath(localPaths[localRoute[1]]);
+          return { reply: fallbackReply, navigated: true };
         }
-      } else {
-        const message = cause instanceof Error ? cause.message : 'The assistant could not connect.';
-        setMessages((items) => [
-          ...items,
-          {
-            from: 'assistant',
-            text: tx('I could not connect just now. Please try again or contact support for account-specific help.'),
-            quickReplies: [tx('Service Categories'), tx('Contact Support')],
-            actions: [{ label: tx('Browse Services'), path: '/services' }],
-          },
-        ]);
-        toast.error(message);
+        return { reply: fallbackReply, navigated: false };
       }
+      const message = cause instanceof Error ? cause.message : 'The assistant could not connect.';
+      const errReply = tx('I could not connect just now. Please try again or contact support for account-specific help.');
+      const errActions = [{ label: tx('Browse Services'), path: '/services' }];
+      setMessages((items) => [
+        ...items,
+        {
+          from: 'assistant',
+          text: errReply,
+          quickReplies: [tx('Service Categories'), tx('Contact Support')],
+          actions: errActions,
+        },
+      ]);
+      toast.error(message);
+      return { reply: errReply, actions: errActions, navigated: false };
     } finally {
       setBusy(false);
     }
@@ -2443,31 +2437,16 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
     }
   };
 
-  const startVoice = () => {
-    const Recognition =
-      (window as Window & { webkitSpeechRecognition?: new () => SpeechRecognitionLike; SpeechRecognition?: new () => SpeechRecognitionLike }).SpeechRecognition ||
-      (window as Window & { webkitSpeechRecognition?: new () => SpeechRecognitionLike }).webkitSpeechRecognition;
-    if (!Recognition) {
-      toast.info(tx('Voice input is not available in this browser. You can type your question instead.'));
-      return;
-    }
-    const recognition = new Recognition();
-    recognition.lang = ({ en: 'en-IN', ta: 'ta-IN', hi: 'hi-IN' }[i18n.language.split('-')[0] as 'en' | 'ta' | 'hi'] || 'en-IN');
-    recognition.onresult = (event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => {
-      const transcript = event.results[0][0].transcript;
-      setInput(transcript);
-      setListening(false);
-      void send(transcript);
-    };
-    recognition.onerror = () => setListening(false);
-    recognition.onend = () => setListening(false);
-    setListening(true);
-    recognition.start();
-  };
-
   return (
     <div className="assistant-overlay">
-      <section ref={dialogRef} tabIndex={-1} className="assistant-shell" role="dialog" aria-modal="true" aria-labelledby="assistant-heading">
+      <section
+        ref={dialogRef}
+        tabIndex={-1}
+        className={`assistant-shell ${voiceMode ? 'is-voice-mode' : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="assistant-heading"
+      >
         <header className="assistant-topbar">
           <div className="assistant-brand-meta">
             <span className="assistant-bot-avatar" aria-hidden="true">
@@ -2476,103 +2455,123 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
             <div>
               <h2 id="assistant-heading">{tx('Daily Utility Assistant')}</h2>
               <span className="assistant-online-pill">
-                <i aria-hidden="true" /> {tx('Online')}
+                <i aria-hidden="true" /> {voiceMode ? tx('Voice Mode') : tx('Online')}
               </span>
             </div>
           </div>
-          <button type="button" className="assistant-close" aria-label={tx('Close assistant')} onClick={onClose}>
+          <button
+            type="button"
+            className="assistant-close"
+            aria-label={tx('Close assistant')}
+            onClick={() => {
+              if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                window.speechSynthesis.cancel();
+              }
+              onClose();
+            }}
+          >
             <X size={18} />
           </button>
         </header>
 
-        <main className="assistant-stage">
-          <div className="assistant-conversation" aria-live="polite">
-            {messages.map((message, index) =>
-              message.from === 'you' ? (
-                <div className="assistant-user-row" key={index}>
-                  <div className="assistant-user-message">{message.text}</div>
-                </div>
-              ) : (
-                <div className="assistant-bot-row" key={index}>
-                  <span className="assistant-msg-avatar" aria-hidden="true">
-                    <Bot size={15} />
-                  </span>
-                  <div className="assistant-bot-stack">
-                    <article className="assistant-reply-card">
-                      <p>{message.text}</p>
-                      {message.actions && message.actions.length > 0 && (
-                        <div className="assistant-action-links">
-                          {message.actions.map((action) => (
-                            <button key={action.path + action.label} type="button" className="assistant-action-btn" onClick={() => openPath(action.path)}>
-                              {action.label} <ArrowRight size={13} />
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      {index > 0 && (
-                        <button type="button" className="assistant-listen-btn" aria-label={tx('Read response aloud')} onClick={() => speak(message.text)}>
-                          <Volume2 size={13} /> {tx('Listen')}
-                        </button>
-                      )}
-                    </article>
-                    {message.quickReplies && message.quickReplies.length > 0 && (
-                      <div className="assistant-quick-replies" role="group" aria-label={tx('Quick options')}>
-                        {message.quickReplies.map((option) => (
-                          <button key={option} type="button" disabled={busy} onClick={() => void send(option)}>
-                            {option}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ),
-            )}
-            {busy && (
-              <div className="assistant-bot-row" role="status">
-                <span className="assistant-msg-avatar" aria-hidden="true">
-                  <Bot size={15} />
-                </span>
-                <article className="assistant-reply-card assistant-thinking">
-                  <span className="assistant-typing-dots" aria-label={tx('Typing…')}>
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                </article>
-              </div>
-            )}
-            <div ref={messagesEndRef} />
-          </div>
-        </main>
-
-        <form
-          className="assistant-composer"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void send();
-          }}
-        >
-          <input
-            aria-label={tx('Ask anything')}
-            placeholder={tx('Type your question…')}
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            disabled={busy}
+        {voiceMode ? (
+          <VoiceAssistantMode
+            onSendTranscript={(spoken) => send(spoken)}
+            onOpenAction={(path) => openPath(path)}
+            onEndVoice={() => setVoiceMode(false)}
           />
-          <button
-            type="button"
-            className={`assistant-mic ${listening ? 'is-listening' : ''}`}
-            aria-label={listening ? tx('Listening') : tx('Start voice input')}
-            onClick={startVoice}
-            disabled={busy}
-          >
-            <Mic size={17} />
-          </button>
-          <button className="assistant-send" aria-label={tx('Send message')} type="submit" disabled={busy || !input.trim()}>
-            <ArrowRight size={17} />
-          </button>
-        </form>
+        ) : (
+          <>
+            <main className="assistant-stage">
+              <div className="assistant-conversation" aria-live="polite">
+                {messages.map((message, index) =>
+                  message.from === 'you' ? (
+                    <div className="assistant-user-row" key={index}>
+                      <div className="assistant-user-message">{message.text}</div>
+                    </div>
+                  ) : (
+                    <div className="assistant-bot-row" key={index}>
+                      <span className="assistant-msg-avatar" aria-hidden="true">
+                        <Bot size={15} />
+                      </span>
+                      <div className="assistant-bot-stack">
+                        <article className="assistant-reply-card">
+                          <p>{message.text}</p>
+                          {message.actions && message.actions.length > 0 && (
+                            <div className="assistant-action-links">
+                              {message.actions.map((action) => (
+                                <button key={action.path + action.label} type="button" className="assistant-action-btn" onClick={() => openPath(action.path)}>
+                                  {action.label} <ArrowRight size={13} />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {index > 0 && (
+                            <button type="button" className="assistant-listen-btn" aria-label={tx('Read response aloud')} onClick={() => speak(message.text)}>
+                              <Volume2 size={13} /> {tx('Listen')}
+                            </button>
+                          )}
+                        </article>
+                        {message.quickReplies && message.quickReplies.length > 0 && (
+                          <div className="assistant-quick-replies" role="group" aria-label={tx('Quick options')}>
+                            {message.quickReplies.map((option) => (
+                              <button key={option} type="button" disabled={busy} onClick={() => void send(option)}>
+                                {option}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ),
+                )}
+                {busy && (
+                  <div className="assistant-bot-row" role="status">
+                    <span className="assistant-msg-avatar" aria-hidden="true">
+                      <Bot size={15} />
+                    </span>
+                    <article className="assistant-reply-card assistant-thinking">
+                      <span className="assistant-typing-dots" aria-label={tx('Typing…')}>
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    </article>
+                  </div>
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+            </main>
+
+            <form
+              className="assistant-composer"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void send();
+              }}
+            >
+              <input
+                aria-label={tx('Ask anything')}
+                placeholder={tx('Type your question…')}
+                value={input}
+                onChange={(event) => setInput(event.target.value)}
+                disabled={busy}
+              />
+              <button
+                type="button"
+                className="assistant-mic"
+                aria-label={tx('Start voice input')}
+                onClick={() => setVoiceMode(true)}
+                disabled={busy}
+              >
+                <Mic size={17} />
+              </button>
+              <button className="assistant-send" aria-label={tx('Send message')} type="submit" disabled={busy || !input.trim()}>
+                <ArrowRight size={17} />
+              </button>
+            </form>
+          </>
+        )}
       </section>
     </div>
   );

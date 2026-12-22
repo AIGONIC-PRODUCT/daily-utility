@@ -165,6 +165,7 @@ export interface Booking {
   payment_confirmed_at?: string | null;
   invoice_status?: 'not_generated' | 'generated';
   invoice_number?: string | null;
+  completed_at?: string | null;
   items?: Array<{ id: string; service_id: number; service_name: string; quantity: number; unit_price: number; duration: string }>;
   work_photos?: BookingWorkPhoto[];
   charges?: Array<{

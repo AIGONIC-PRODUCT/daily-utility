@@ -251,15 +251,19 @@ class LocationPlatformFeeSecurityCodesTests(unittest.TestCase):
         )
         self.assertEqual(early.status_code, 409)
 
-        # Mark as Complete -> final invoice must NOT exist yet
-        self.assertEqual(
-            self.client.patch(
-                f"/api/bookings/{booking_id}/status",
-                headers={"Authorization": f"Bearer {self.wrk_token}"},
-                json={"status": "completed"},
-            ).status_code,
-            200,
+        # Mark as Complete -> completed_at populated from event, payment unpaid, final invoice must NOT exist yet
+        completed_res = self.client.patch(
+            f"/api/bookings/{booking_id}/status",
+            headers={"Authorization": f"Bearer {self.wrk_token}"},
+            json={"status": "completed"},
         )
+        self.assertEqual(completed_res.status_code, 200)
+        completed_body = completed_res.json()
+        self.assertEqual(completed_body["status"], "completed")
+        self.assertIsNotNone(completed_body["completed_at"])
+        self.assertEqual(completed_body["payment_status"], "not_initiated")
+        self.assertEqual(completed_body["invoice_status"], "not_generated")
+        self.assertIsNone(completed_body["invoice_number"])
         self.assertEqual(
             self.client.get(
                 f"/api/invoices/{booking_id}",

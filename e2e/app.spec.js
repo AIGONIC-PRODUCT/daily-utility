@@ -613,6 +613,9 @@ test('support assistant responds, plays speech, and handles unsupported voice in
   await expect(page.getByRole('heading', { name: 'Daily Utility Assistant' })).toBeVisible();
   await expect(page.getByText('Online')).toBeVisible();
   await page.getByRole('button', { name: 'Start voice input' }).click();
+  await expect(page.locator('.voice-orb')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Microphone unavailable' })).toBeVisible();
+  await page.getByRole('button', { name: 'Switch to text chat' }).first().click();
   await page.getByRole('textbox', { name: 'Ask anything' }).fill('Where are my bookings?');
   await page.getByRole('button', { name: 'Send message' }).click();
   await expect(page).toHaveURL(/\/bookings$/);
@@ -1793,10 +1796,23 @@ test('customer homepage removes promotional offers, around-you sections, and ser
   await expect(page.locator('.floating-subcategories')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /View all services/ })).toBeVisible();
 
+  await page.route('**/api/services', async (route) => route.fulfill({ json: [
+    { id: 1, name: 'Deep Home Cleaning', category: 'Housekeeping', worker_category: 'Housekeeping', description: 'A careful clean for the whole home.', base_price: 49, duration: '2–3 hrs', rating: 4.9, review_count: 312 },
+    { id: 2, name: 'Pipe & Faucet Fix', category: 'Plumbing', worker_category: 'Plumbing', description: 'Leak checks and faucet repairs.', base_price: 39, duration: '1–2 hrs', rating: 0, review_count: 0 },
+  ] }));
   await page.goto('/services');
+  await expect(page.getByRole('button', { name: 'Open multi-service cart' })).toHaveCount(0);
   await expect(page.locator('.filter-row')).toHaveCount(0);
   await expect(page.locator('.service-card-badge')).toHaveCount(0);
   await expect(page.locator('.service-card-body small')).toHaveCount(0);
+  await expect(page.locator('.service-card-footer-actions')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Add to cart' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Add to Wishlist' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Compare' })).toHaveCount(0);
+  await expect(page.getByText('0.0')).toHaveCount(0);
+  await expect(page.getByText('(0 reviews)')).toHaveCount(0);
+  await expect(page.getByText('4.9')).toBeVisible();
+  await expect(page.getByText('(312 reviews)')).toBeVisible();
   await expect(page.getByText('15% OFF')).toHaveCount(0);
   await expect(page.getByText('POPULAR')).toHaveCount(0);
   await expect(page.getByText('New', { exact: true })).toHaveCount(0);
@@ -1806,7 +1822,7 @@ test('customer homepage removes promotional offers, around-you sections, and ser
 
   await page.getByLabel(/Language|மொழி|भाषा/).selectOption('ta');
   await expect(page.getByText('ஆழமான வீட்டு சுத்தம்').first()).toBeVisible();
-  await expect(page.getByText('விருப்பப்பட்டியலில் சேர்').first()).toBeVisible();
+  await expect(page.getByText('குழாய் கசிவு & குழாய் பழுதுபார்ப்பு').or(page.getByText('முழு வீட்டிற்கும் கவனமான சுத்தம்.')).first()).toBeVisible();
   await page.getByLabel(/Language|மொழி|भाषा/).selectOption('hi');
   await expect(page.getByText('गहरी घर की सफाई').first()).toBeVisible();
 });
@@ -1952,4 +1968,338 @@ test('Help opens redesigned Daily Utility Chatbot with quick options, live DB an
   await expect(page.getByRole('heading', { name: 'Daily Utility உதவியாளர்' })).toBeVisible();
   await expect(page.getByText(/வணக்கம்! Daily Utility-க்கு வரவேற்கிறோம்\./)).toBeVisible();
   await expect(page.getByRole('button', { name: 'சேவையைத் தேடு' })).toBeVisible();
+});
+
+test('assistant Voice Mode transitions smoothly through center orb states, transcribes, speaks, interrupts, handles permission error, and preserves history', async ({ page }) => {
+  let chatCount = 0;
+  await page.route('**/api/ai/chat', async (route) => {
+    chatCount += 1;
+    const body = route.request().postDataJSON();
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    if (chatCount === 1) {
+      return route.fulfill({
+        json: {
+          reply: `Live Plumbing subcategories include Drainage, Pipe Leakage, and Tap & Faucet.`,
+          actions: [{ label: 'Browse Plumbing', path: '/services?category=Plumbing' }],
+          ai_used: false,
+        },
+      });
+    }
+    return route.fulfill({
+      json: {
+        reply: `Answered follow-up: ${body?.message}`,
+        ai_used: false,
+      },
+    });
+  });
+
+  await page.addInitScript(() => {
+    window.__voiceState = {
+      tracksStopped: 0,
+      spokenTexts: [],
+      cancelledSpeech: 0,
+      instances: [],
+      denyMicOnce: false,
+    };
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async () => {
+          if (window.__voiceState.denyMicOnce) {
+            window.__voiceState.denyMicOnce = false;
+            const err = new Error('Permission denied');
+            err.name = 'NotAllowedError';
+            throw err;
+          }
+          return {
+            getTracks: () => [
+              {
+                stop: () => {
+                  window.__voiceState.tracksStopped += 1;
+                },
+              },
+            ],
+          };
+        },
+      },
+    });
+
+    window.SpeechSynthesisUtterance = class {
+      constructor(text) {
+        this.text = text;
+        this.lang = 'en-IN';
+        this.onend = null;
+        this.onerror = null;
+      }
+    };
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      value: {
+        speak: (utterance) => {
+          window.__voiceState.spokenTexts.push(utterance.text);
+          window.__lastUtterance = utterance;
+        },
+        cancel: () => {
+          window.__voiceState.cancelledSpeech += 1;
+        },
+      },
+    });
+
+    window.SpeechRecognition = class {
+      constructor() {
+        this.lang = 'en-IN';
+        this.interimResults = false;
+        this.onresult = null;
+        this.onerror = null;
+        this.onend = null;
+        window.__voiceState.instances.push(this);
+      }
+      start() {}
+      stop() {}
+      abort() {}
+      emitInterim(text) {
+        this.onresult?.({ results: [{ isFinal: false, 0: { transcript: text }, length: 1 }] });
+      }
+      emitFinal(text) {
+        this.onresult?.({ results: [{ isFinal: true, 0: { transcript: text }, length: 1 }] });
+      }
+    };
+  });
+
+  await page.goto('/');
+  await page.locator('.support-fab').click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+
+  await dialog.getByRole('button', { name: 'Start voice input' }).click();
+  await expect(dialog.locator('.voice-mode-container')).toBeVisible();
+  const orbBox = await dialog.locator('.voice-orb').boundingBox();
+  expect(orbBox).not.toBeNull();
+  expect(orbBox.width).toBeGreaterThanOrEqual(140);
+
+  // Ready -> Listening
+  await expect(dialog.getByRole('heading', { name: 'Listening...' })).toBeVisible();
+  await page.evaluate(() => {
+    window.__voiceState.instances[0].emitInterim('What plumbing services');
+  });
+  await expect(dialog.getByText('What plumbing services')).toBeVisible();
+
+  // Final transcript -> Processing -> Responding -> Completed
+  await page.evaluate(() => {
+    window.__voiceState.instances[0].emitFinal('What plumbing services are available?');
+  });
+  await expect(dialog.getByRole('heading', { name: 'Understanding your request...' })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Daily Utility Assistant is responding...' })).toBeVisible();
+  await expect(dialog.getByText(/Live Plumbing subcategories include Drainage/)).toBeVisible();
+
+  await page.evaluate(() => window.__lastUtterance?.onend?.());
+  await expect(dialog.getByRole('heading', { name: 'Response completed' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Replay' })).toBeVisible();
+
+  // Replay triggers TTS again, then interrupt by tapping mic to speak again
+  await dialog.getByRole('button', { name: 'Replay' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Daily Utility Assistant is responding...' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Interrupt and speak' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Listening...' })).toBeVisible();
+
+  const speechMeta = await page.evaluate(() => ({
+    spokenCount: window.__voiceState.spokenTexts.length,
+    cancelled: window.__voiceState.cancelledSpeech,
+  }));
+  expect(speechMeta.spokenCount).toBe(2);
+  expect(speechMeta.cancelled).toBeGreaterThan(0);
+
+  // End Voice returns to text chat with history preserved and microphone tracks stopped
+  await dialog.getByRole('button', { name: 'End Voice' }).click();
+  await expect(dialog.getByRole('textbox', { name: 'Ask anything' })).toBeVisible();
+  await expect(dialog.getByText('What plumbing services are available?')).toBeVisible();
+  await expect(dialog.getByText(/Live Plumbing subcategories include Drainage/)).toBeVisible();
+  const stoppedCount = await page.evaluate(() => window.__voiceState.tracksStopped);
+  expect(stoppedCount).toBeGreaterThan(0);
+
+  // Permission denied shows State F Try Again without breaking text chat
+  await page.evaluate(() => {
+    window.__voiceState.denyMicOnce = true;
+  });
+  await dialog.getByRole('button', { name: 'Start voice input' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Microphone unavailable' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Try Again' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'End Voice' }).click();
+  await dialog.getByRole('textbox', { name: 'Ask anything' }).fill('Pricing Information');
+  await dialog.getByRole('button', { name: 'Send message' }).click();
+  await expect(dialog.getByText('Answered follow-up: Pricing Information')).toBeVisible();
+});
+
+test('worker Mark as Complete displays Job Completion Success screen with real payment & invoice state', async ({ page }) => {
+  const completedIso = '2027-02-18T09:45:00.000Z';
+  let statusUpdateCalls = 0;
+  let booking = {
+    id: 'booking-job-complete-1',
+    code: 'WC-CMP-1',
+    customer_id: 'customer-1',
+    customer: 'Ananya Rao',
+    customer_details: { name: 'Ananya Rao', address: '18 Race Course Road, Coimbatore', phone: '+919876543210' },
+    worker_id: 'worker-1',
+    worker: 'Arjun Worker',
+    service: 'AC Service & Repair',
+    status: 'in_progress',
+    date: '2027-02-18T08:30:00.000Z',
+    address: '18 Race Course Road, Coimbatore',
+    base_amount: 599,
+    service_amount: 599,
+    platform_fee_amount: null,
+    platform_fee_saved_at: null,
+    platform_fee_confirmed: false,
+    platform_fee_confirmed_at: null,
+    total_payable: 599,
+    amount: 599,
+    payment_status: 'not_initiated',
+    payment_method: null,
+    invoice_status: 'not_generated',
+    invoice_number: null,
+    completed_at: null,
+    booking_otp_verified: true,
+    events: [
+      { event_type: 'status_changed', from_status: 'arrived', to_status: 'in_progress', note: '', created_at: '2027-02-18T09:00:00.000Z' },
+    ],
+    charges: [],
+    location: null,
+  };
+  let invoice = null;
+
+  await page.addInitScript(() => localStorage.setItem('worker-connect.access-token', 'worker-complete-token'));
+  await page.route('**/api/auth/me', (route) => route.fulfill({
+    json: {
+      id: 'worker-1',
+      name: 'Arjun Worker',
+      role: 'worker',
+      worker_profile: { verification_status: 'Approved', is_available: true, category: 'AC & Appliances' },
+    },
+  }));
+  await page.route('**/api/worker/dashboard', (route) => route.fulfill({
+    json: {
+      jobs: [booking],
+      is_available: true,
+      verification_status: 'Approved',
+      rejection_reason: null,
+      earnings_completed: booking.payment_status === 'paid' ? booking.amount : 0,
+      average_rating: 4.9,
+      review_count: 12,
+    },
+  }));
+  await page.route('**/api/worker/payouts', (route) => route.fulfill({
+    json: {
+      summary: {
+        gross_earnings: 0,
+        today_earnings: 0,
+        weekly_earnings: 0,
+        monthly_earnings: 0,
+        commission_rate: 10,
+        commission_amount: 0,
+        net_earnings: 0,
+        paid_out_or_requested: 0,
+        eligible_for_payout: 0,
+      },
+      payouts: [],
+    },
+  }));
+  await page.route('**/api/notifications', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/bookings/booking-job-complete-1', (route) => route.fulfill({ json: booking }));
+  await page.route('**/api/bookings/booking-job-complete-1/messages', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/bookings/booking-job-complete-1/status', async (route) => {
+    statusUpdateCalls += 1;
+    booking = {
+      ...booking,
+      status: 'completed',
+      completed_at: completedIso,
+      events: [
+        ...booking.events,
+        { event_type: 'status_changed', from_status: 'in_progress', to_status: 'completed', note: '', created_at: completedIso },
+      ],
+    };
+    await route.fulfill({ json: booking });
+  });
+  await page.route('**/api/invoices/booking-job-complete-1', (route) => {
+    if (!invoice) return route.fulfill({ status: 404, json: { detail: 'Final invoice is available only after payment is confirmed.' } });
+    return route.fulfill({ json: invoice });
+  });
+  await page.route('**/api/invoices/booking-job-complete-1/platform-fee', async (route) => {
+    const fee = route.request().postDataJSON().platform_fee;
+    const nowIso = '2027-02-18T09:47:00.000Z';
+    booking = {
+      ...booking,
+      platform_fee_amount: fee,
+      platform_fee_saved_at: nowIso,
+      platform_fee_confirmed: true,
+      platform_fee_confirmed_at: nowIso,
+      total_payable: 599 + fee,
+      amount: 599 + fee,
+      payment_method: 'cash',
+      payment_status: 'pending',
+    };
+    await route.fulfill({ json: { base_amount: 599, platform_fee_amount: fee, total_amount: 599 + fee, invoice_status: 'not_generated' } });
+  });
+  await page.route('**/api/payments/booking-job-complete-1/cash/receive', async (route) => {
+    booking = {
+      ...booking,
+      payment_status: 'paid',
+      payment_method: 'cash',
+      invoice_status: 'generated',
+      invoice_number: 'INV-CMP-1',
+    };
+    invoice = {
+      invoice_number: 'INV-CMP-1',
+      booking_id: 'WC-CMP-1',
+      base_amount: 599,
+      platform_fee_amount: 120,
+      total_amount: 719,
+      payment_status: 'paid',
+      payment_method: 'cash',
+      invoice_status: 'generated',
+    };
+    await route.fulfill({ json: { payment_status: 'paid', payment_method: 'cash', invoice_status: 'generated', invoice_number: 'INV-CMP-1' } });
+  });
+
+  await page.goto('/booking/booking-job-complete-1');
+  await page.getByRole('button', { name: 'Mark as Complete' }).click();
+
+  // Dedicated completion success screen with real booking details and unpaid status
+  await expect(page).toHaveURL(/\/booking\/booking-job-complete-1\/completed$/);
+  const screen = page.getByTestId('job-completion-success');
+  await expect(screen).toBeVisible();
+  await expect(screen.getByRole('heading', { name: 'Job Completed Successfully!' })).toBeVisible();
+  await expect(screen.getByText('The service has been successfully completed. Job details have been updated.')).toBeVisible();
+  await expect(screen.getByText('WC-CMP-1')).toBeVisible();
+  await expect(screen.getByText('Ananya Rao')).toBeVisible();
+  await expect(screen.getByText('AC Service & Repair')).toBeVisible();
+  await expect(screen.getByTestId('completion-payment-status')).toHaveText('Payment Pending');
+  await expect(screen.getByTestId('completion-invoice-row')).toHaveCount(0);
+  expect(statusUpdateCalls).toBe(1);
+
+  // Page reload preserves completion screen without duplicating completion requests
+  await page.reload();
+  await expect(page.getByTestId('job-completion-success')).toBeVisible();
+  await expect(page.getByTestId('completion-payment-status')).toHaveText('Payment Pending');
+  expect(statusUpdateCalls).toBe(1);
+
+  // View Job Details lets worker enter Platform Fee and confirm Cash Payment Received
+  await page.getByRole('button', { name: 'View Job Details' }).click();
+  await expect(page).toHaveURL(/\/booking\/booking-job-complete-1$/);
+  await page.getByLabel('Platform Fee (₹)').fill('120');
+  await page.getByRole('button', { name: 'Save and Confirm' }).click();
+  await page.getByRole('button', { name: 'Payment Received' }).click();
+  await page.getByRole('button', { name: 'Confirm Payment Received' }).click();
+  await expect(page.getByTestId('final-invoice-details')).toBeVisible();
+
+  // Reopening completion summary reflects real Paid status and generated Invoice Number
+  await page.goto('/booking/booking-job-complete-1/completed');
+  await expect(page.getByTestId('completion-payment-status')).toHaveText('Paid');
+  await expect(page.getByTestId('completion-invoice-row')).toContainText('INV-CMP-1');
+
+  // Back to Dashboard updates worker history/payment stats and removes job from active requests
+  await page.getByRole('button', { name: 'Back to Dashboard' }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole('heading', { name: 'No current requests' })).toBeVisible();
+  await expect(page.getByText('WC-CMP-1')).toBeVisible();
 });

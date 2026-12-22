@@ -955,6 +955,8 @@ select option {
 }
 
 .service-card {
+  width: 100%;
+  height: 100%;
   overflow: hidden;
   padding: 0;
   border: 1px solid var(--color-border-soft);
@@ -967,7 +969,7 @@ select option {
   flex: 1;
   cursor: pointer;
   box-shadow: var(--shadow-card);
-  transition: transform 0.2s, opacity 0.2s, background-color 240ms ease, color 240ms ease, border-color 240ms ease, box-shadow 240ms ease;
+  transition: transform 0.2s, opacity 0.2s, border-color 240ms ease, box-shadow 240ms ease;
 }
 
 .service-card:hover {
@@ -1043,9 +1045,11 @@ select option {
 }
 
 .service-card-body {
-  display: grid;
-  gap: 8px;
-  padding: 15px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 7px;
+  padding: 14px;
 }
 
 .service-card-body > small {
@@ -1056,6 +1060,11 @@ select option {
 .service-card-body > b {
   font-size: 14px;
   color: var(--color-navy);
+}
+
+.service-card-body > strong {
+  margin-top: auto;
+  padding-top: 2px;
 }
 
 .rating {
@@ -1186,6 +1195,8 @@ select option {
 
 .catalog-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  row-gap: 14px;
+  column-gap: 16px;
 }
 
 .back-link {
@@ -4802,58 +4813,6 @@ html[data-theme="dark"] .floating-categories-band {
   border-color: var(--color-danger);
 }
 
-/* Service Cards Cart & Compare + AI Image Detector */
-.service-card-wrap {
-  display: grid;
-  gap: 8px;
-  height: 100%;
-}
-
-.service-card-footer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.mini-pill-btn {
-  flex: 1 1 auto;
-  min-height: 34px;
-  padding: 0 8px;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: var(--color-surface);
-  color: var(--color-navy);
-  font-size: 11px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  cursor: pointer;
-}
-
-.mini-pill-btn.selected,
-.mini-pill-btn:hover {
-  border-color: var(--color-primary);
-  background: var(--color-mint);
-  color: var(--color-primary-deep);
-}
-
-.compare-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.compare-col {
-  display: grid;
-  gap: 6px;
-  padding: 12px;
-  border-radius: 14px;
-  background: var(--color-surface-alt);
-  border: 1px solid var(--color-border-soft);
-}
-
 .cart-items-list {
   display: grid;
   gap: 10px;
@@ -6752,5 +6711,184 @@ html[data-theme="dark"] .selected-role-summary {
   .share-link-box {
     flex-direction: column;
     align-items: stretch;
+  }
+}
+
+.status-payment-pending,
+.status-payment-processing {
+  background: var(--color-status-warning-bg);
+  color: var(--color-status-warning-text);
+  border-color: var(--color-status-warning-border);
+}
+
+.job-completion-screen {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 12px 0 28px;
+  gap: 20px;
+}
+
+.job-completion-loading {
+  text-align: center;
+  padding: 36px 24px;
+}
+
+.job-completion-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  padding: 12px 16px 4px;
+  animation: jobCompletionFadeUp 0.42s var(--ease-enter) both;
+}
+
+.job-completion-hero h1 {
+  margin: 2px 0 0;
+  font: 700 clamp(24px, 4vw, 30px)/1.2 var(--font-display);
+  color: var(--color-navy);
+}
+
+.job-completion-hero p {
+  margin: 0;
+  max-width: 44ch;
+  color: var(--color-body);
+  font-size: 14.5px;
+  line-height: 1.55;
+}
+
+.job-completion-badge-wrap {
+  margin-bottom: 4px;
+}
+
+.job-completion-check-ring {
+  width: 96px;
+  height: 96px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgb(14 122 95 / 0.16) 0%, rgb(22 169 158 / 0.08) 70%);
+  border: 1px solid var(--color-status-success-border);
+  display: grid;
+  place-items: center;
+  animation: jobCompletionPop 0.52s var(--ease-enter) both;
+}
+
+.job-completion-check-core {
+  width: 68px;
+  height: 68px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #16a99e 0%, #0e7a5f 100%);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 12px 28px rgb(14 122 95 / 0.28);
+}
+
+html[data-theme="dark"] .job-completion-check-core {
+  background: linear-gradient(135deg, #00d6c9 0%, #0ea988 100%);
+  color: #071a20;
+  box-shadow: 0 12px 30px rgb(0 214 201 / 0.28);
+}
+
+.job-completion-summary {
+  padding: 20px 22px;
+  border-radius: var(--radius-card-lg);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  animation: jobCompletionFadeUp 0.48s var(--ease-enter) 0.06s both;
+}
+
+.job-completion-summary-grid {
+  margin: 0;
+  display: grid;
+  gap: 0;
+}
+
+.job-completion-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--color-border-soft);
+}
+
+.job-completion-row:first-child {
+  padding-top: 2px;
+}
+
+.job-completion-row:last-child {
+  padding-bottom: 2px;
+  border-bottom: none;
+}
+
+.job-completion-row dt {
+  color: var(--color-muted);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.job-completion-row dd {
+  margin: 0;
+  color: var(--color-navy);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: right;
+  word-break: break-word;
+}
+
+.job-completion-actions {
+  display: grid;
+  gap: 12px;
+  animation: jobCompletionFadeUp 0.52s var(--ease-enter) 0.12s both;
+}
+
+.job-completion-btn {
+  width: 100%;
+  min-height: 48px;
+  border-radius: 9999px;
+  justify-content: center;
+}
+
+@keyframes jobCompletionPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes jobCompletionFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .job-completion-hero,
+  .job-completion-check-ring,
+  .job-completion-summary,
+  .job-completion-actions {
+    animation: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .job-completion-summary {
+    padding: 16px 16px;
+  }
+  .job-completion-row {
+    gap: 10px;
   }
 }

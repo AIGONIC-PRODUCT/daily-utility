@@ -279,7 +279,7 @@ export function SharedBookingTracking() {
                   )}
                 </div>
                 <small><Wrench size={13} /> {tx(data.worker.category)}</small>
-                {data.worker.rating !== null && (
+                {data.worker.rating !== null && (data.worker.review_count ?? 0) > 0 && (
                   <span className="rating">
                     <Star size={14} fill="currentColor" /> {data.worker.rating}
                     <i> ({tx('{{count}} reviews', { count: data.worker.review_count })})</i>

@@ -37,6 +37,9 @@ export function WorkerExtrasPanel({ jobs = [] }: { jobs?: Booking[] }) {
   const [loading, setLoading] = useState(true);
   const [period, setPeriod] = useState<'week' | 'month'>('week');
 
+  const completedJobsCount = jobs.filter((job) => ['completed', 'closed'].includes(job.status)).length;
+  const paidJobsCount = jobs.filter((job) => job.payment_status === 'paid').length;
+
   useEffect(() => {
     let active = true;
     api<{ summary: PayoutSummary; payouts: PayoutItem[] }>('/worker/payouts')
@@ -52,7 +55,7 @@ export function WorkerExtrasPanel({ jobs = [] }: { jobs?: Booking[] }) {
     return () => {
       active = false;
     };
-  }, [jobs.length]);
+  }, [jobs.length, completedJobsCount, paidJobsCount]);
 
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());

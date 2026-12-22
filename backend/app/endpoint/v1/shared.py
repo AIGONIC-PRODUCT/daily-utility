@@ -369,6 +369,10 @@ def _bookings_data(db: Session, bookings: list[Booking], include_private: bool =
         payment_confirmed_at = (invoice.paid_at if has_final_invoice and invoice.paid_at else booking.payment_confirmed_at)
         invoice_status = "generated" if has_final_invoice else "not_generated"
         invoice_number = invoice.invoice_number if has_final_invoice else None
+        completed_event = next((e for e in reversed(events) if e.to_status == "completed"), None)
+        if completed_event is None:
+            completed_event = next((e for e in reversed(events) if e.to_status == "closed"), None)
+        completed_at = _aware(completed_event.created_at) if completed_event is not None else None
         location = locations.get(booking.id)
         can_view_arrival_otp = (
             (viewer is None or viewer.role == "agency" or viewer.id == booking.customer_id)
@@ -485,6 +489,7 @@ def _bookings_data(db: Session, bookings: list[Booking], include_private: bool =
             "payment_confirmed_at": payment_confirmed_at,
             "invoice_status": invoice_status,
             "invoice_number": invoice_number,
+            "completed_at": completed_at,
             "created_at": booking.created_at,
             "items": [{"id": i.id, "service_id": i.service_id, "service_name": i.service_name, "quantity": i.quantity, "unit_price": float(i.unit_price), "duration": i.duration} for i in items],
             "work_photos": [{"id": p.id, "phase": p.phase, "caption": p.caption, "materials_used": p.materials_used, "url": f"{settings.api_prefix}/work-photos/{p.id}", "created_at": p.created_at} for p in photos],
