@@ -13,9 +13,10 @@ app = FastAPI(title=settings.app_name, version="1.0.0", docs_url="/docs", redoc_
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
+    allow_origin_regex=settings.cors_origin_regex,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "traceparent", "tracestate"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 app.include_router(api_v1_router)

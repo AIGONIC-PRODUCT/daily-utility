@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,19 +12,11 @@ class Settings(BaseSettings):
     app_name: str = "Daily Utility API"
     app_env: str = "development"
     api_prefix: str = "/api"
-    database_url: str
+    app_timezone: str = "Asia/Kolkata"
+    database_url: str = "sqlite:///./worker_connect_dev.db"
     jwt_secret: str = "change-this-development-secret-before-deployment"
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = 60 * 24
-    jwt_issuer: str = "aigonic-backend"
-    api_jwt_audience: str = "aigonic-api"
-    mcp_jwt_audience: str = "aigonic-mcp"
-    bow_jwt_audience: str = "aigonic-bow"
-    mcp_token_expire_seconds: int = 300
-    service_auth_secret: str = ""
-    bow_url: str = "http://127.0.0.1:8002"
-    bow_connect_timeout_seconds: float = 3.0
-    bow_request_timeout_seconds: float = 30.0
     otp_dev_mode: bool = True
     otp_expire_minutes: int = 5
     otp_resend_cooldown_seconds: int = 45
@@ -40,7 +33,7 @@ class Settings(BaseSettings):
     test_worker_email: str = "worker.test@workerconnect.local"
     test_worker_mobile: str = "+919999999992"
     test_worker_password: str = "WorkerTest123!"
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8080,http://127.0.0.1:8080"
     upload_dir: str = str(BACKEND_DIR / "uploads")
     max_upload_bytes: int = 5 * 1024 * 1024
     twilio_account_sid: str = ""
@@ -63,9 +56,25 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def normalize_database_url(cls, value: str) -> str:
+        raw = str(value).strip()
+        if raw.startswith("postgres://"):
+            return "postgresql+psycopg://" + raw[len("postgres://") :]
+        if raw.startswith("postgresql://"):
+            return "postgresql+psycopg://" + raw[len("postgresql://") :]
+        return raw
+
     @property
     def allowed_origins(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def cors_origin_regex(self) -> str | None:
+        if self.app_env.lower() in {"development", "test"}:
+            return r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?|capacitor://localhost)$"
+        return None
 
     @property
     def ai_enabled(self) -> bool:

@@ -1,9 +1,11 @@
+from sqlalchemy.exc import IntegrityError
 from fastapi import APIRouter
 from app.endpoint.v1.shared import *
-from app.endpoint.v1.shared import _aware, _booking_data, _check_otp, _event, _get_booking, _issue_invoice, _notify, _notify_agency, _seed, _send_otp_sms, _service_data, _token_response, _user_data
-from app.schemas import WorkerAvailabilityUpdate
+from app.endpoint.v1.shared import _get_booking, _notify, _user_data, _users_data
+from app.schemas import DeviceTokenCreate, WorkerAvailabilityUpdate
 
 router = APIRouter()
+
 
 @router.get(f"{settings.api_prefix}/profile/worker-location")
 def get_worker_profile_location(db: Session = Depends(get_db), user: User = Depends(require_roles("worker"))):
@@ -40,7 +42,7 @@ def update_profile(payload: ProfileUpdate, db: Session = Depends(get_db), user: 
     values = payload.model_dump(exclude_unset=True)
     if "email" in values and values["email"]:
         values["email"] = values["email"].lower().strip()
-        duplicate = db.scalar(select(User.id).where(User.email == values["email"], User.id != user.id))
+        duplicate = db.scalar(select(User.id).where(func.lower(User.email) == values["email"], User.id != user.id))
         if duplicate:
             raise HTTPException(status_code=409, detail="Email address is already in use")
     if "name" in values:
@@ -81,7 +83,11 @@ def update_profile(payload: ProfileUpdate, db: Session = Depends(get_db), user: 
                 db.add_all(WorkerServiceCategory(worker_id=user.id, category=category) for category in clean_categories)
             for field, value in values.items():
                 setattr(profile, field, value)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Email address is already in use") from exc
     return _user_data(user, db)
 
 
@@ -90,8 +96,18 @@ def update_worker_availability(payload: WorkerAvailabilityUpdate, db: Session = 
     profile = db.get(WorkerProfile, worker.id)
     if not profile:
         raise HTTPException(status_code=409, detail="Complete your worker profile before changing availability")
-    if payload.is_available and profile.verification_status != "Approved":
-        raise HTTPException(status_code=409, detail="Your profile must be approved before accepting service requests")
+    if profile.verification_status != "Approved":
+        if profile.is_available:
+            profile.is_available = False
+            db.commit()
+        if payload.is_available:
+            detail = (
+                "Your verification was rejected. Resubmit valid documents for Admin approval before going online."
+                if profile.verification_status == "Rejected"
+                else "Your documents are under review. You can go online after Admin approval."
+            )
+            raise HTTPException(status_code=403, detail=detail)
+        return {"is_available": False, "verification_status": profile.verification_status}
     was_available = profile.is_available
     profile.is_available = payload.is_available
     if was_available != payload.is_available:
@@ -108,7 +124,7 @@ def update_worker_availability(payload: WorkerAvailabilityUpdate, db: Session = 
                 Notification.booking_id.in_(booking_ids),
                 Notification.kind == "job_request",
             ).delete(synchronize_session=False)
-        elif payload.is_available:
+        elif payload.is_available and profile.verification_status == "Approved":
             for offer in pending_offers:
                 booking = db.get(Booking, offer.booking_id)
                 service = db.get(Service, booking.service_id) if booking else None
@@ -116,6 +132,46 @@ def update_worker_availability(payload: WorkerAvailabilityUpdate, db: Session = 
                     _notify(db, worker.id, "Service request available", f"{booking.code} · {service.name} · {booking.address}", "job_request", booking.id)
     db.commit()
     return {"is_available": profile.is_available}
+
+
+@router.get(f"{settings.api_prefix}/favorites/workers")
+def list_favorite_workers(db: Session = Depends(get_db), customer: User = Depends(require_roles("customer"))):
+    favs = db.scalars(select(FavoriteWorker).where(FavoriteWorker.customer_id == customer.id)).all()
+    if not favs:
+        return []
+    worker_ids = [f.worker_id for f in favs]
+    users = db.scalars(select(User).where(User.id.in_(worker_ids), User.is_active.is_(True))).all()
+    return _users_data(users, db)
+
+
+@router.post(f"{settings.api_prefix}/favorites/workers/{{worker_id}}", status_code=201)
+def add_favorite_worker(worker_id: str, db: Session = Depends(get_db), customer: User = Depends(require_roles("customer"))):
+    worker = db.get(User, worker_id)
+    if not worker or worker.role != "worker" or not worker.is_active:
+        raise HTTPException(status_code=404, detail="Worker not found")
+    existing = db.scalar(select(FavoriteWorker).where(FavoriteWorker.customer_id == customer.id, FavoriteWorker.worker_id == worker_id))
+    if not existing:
+        db.add(FavoriteWorker(customer_id=customer.id, worker_id=worker_id))
+        db.commit()
+    return {"worker_id": worker_id, "favorite": True}
+
+
+@router.delete(f"{settings.api_prefix}/favorites/workers/{{worker_id}}", status_code=204)
+def remove_favorite_worker(worker_id: str, db: Session = Depends(get_db), customer: User = Depends(require_roles("customer"))):
+    db.query(FavoriteWorker).filter(FavoriteWorker.customer_id == customer.id, FavoriteWorker.worker_id == worker_id).delete()
+    db.commit()
+
+
+@router.post(f"{settings.api_prefix}/notifications/device-token", status_code=201)
+def register_device_token(payload: DeviceTokenCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    existing = db.scalar(select(DeviceToken).where(DeviceToken.token == payload.token.strip()))
+    if existing:
+        existing.user_id = user.id
+        existing.platform = payload.platform
+    else:
+        db.add(DeviceToken(user_id=user.id, platform=payload.platform, token=payload.token.strip()))
+    db.commit()
+    return {"registered": True, "platform": payload.platform}
 
 
 @router.get(f"{settings.api_prefix}/addresses")

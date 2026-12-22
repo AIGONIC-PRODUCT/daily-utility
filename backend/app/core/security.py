@@ -25,100 +25,23 @@ def verify_password(password: str, password_hash: str | None) -> bool:
         return False
 
 
-def create_access_token(user_id: str, role: str, organization_id: str | None = None) -> str:
+def create_access_token(user_id: str, role: str) -> str:
     now = datetime.now(timezone.utc)
-    payload: dict = {
+    payload = {
         "sub": user_id,
         "role": role,
-        "iss": settings.jwt_issuer,
-        "aud": settings.api_jwt_audience,
-        "token_type": "user",
         "iat": now,
         "exp": now + timedelta(minutes=settings.jwt_access_token_expire_minutes),
     }
-    if organization_id:
-        payload["org_id"] = organization_id
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
-def create_mcp_token(
-    user_id: str,
-    role: str,
-    *,
-    organization_id: str | None = None,
-    name: str | None = None,
-    is_verified: bool = True,
-) -> str:
-    """Mint a short-lived delegated JWT scoped to the MCP audience."""
-    now = datetime.now(timezone.utc)
-    payload: dict = {
-        "sub": user_id,
-        "role": role,
-        "iss": settings.jwt_issuer,
-        "aud": settings.mcp_jwt_audience,
-        "token_type": "mcp",
-        "is_verified": is_verified,
-        "iat": now,
-        "exp": now + timedelta(seconds=settings.mcp_token_expire_seconds),
-    }
-    if organization_id:
-        payload["org_id"] = organization_id
-    if name:
-        payload["name"] = name
-    return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
-
-
-def create_backend_to_bow_service_token() -> str:
-    """Mint a short-lived service-to-service JWT for Backend -> BOW gateway requests."""
-    if not settings.service_auth_secret:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="SERVICE_AUTH_SECRET is not configured")
-    now = datetime.now(timezone.utc)
-    payload = {
-        "sub": "svc:aigonic-backend",
-        "iss": settings.jwt_issuer,
-        "aud": settings.bow_jwt_audience,
-        "iat": now,
-        "exp": now + timedelta(seconds=60),
-    }
-    return jwt.encode(payload, settings.service_auth_secret, algorithm=settings.jwt_algorithm)
-
-
-def verify_mcp_service_token(token: str | None) -> dict:
-    """Validate X-Service-Token sent by the MCP Server on delegated calls."""
-    if not settings.service_auth_secret:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Service authentication is not configured")
-    if not token:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing X-Service-Token header")
+def decode_access_token(token: str) -> dict:
     try:
-        return jwt.decode(
-            token,
-            settings.service_auth_secret,
-            algorithms=[settings.jwt_algorithm],
-            audience=settings.api_jwt_audience,
-            issuer="aigonic-mcp",
-            options={"require": ["exp", "sub", "iss", "aud"]},
-        )
-    except jwt.InvalidTokenError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired service token") from exc
-
-
-def decode_access_token(token: str, service_token: str | None = None) -> dict:
-    try:
-        payload = jwt.decode(
-            token,
-            settings.jwt_secret,
-            algorithms=[settings.jwt_algorithm],
-            audience=[settings.api_jwt_audience, settings.mcp_jwt_audience],
-            issuer=settings.jwt_issuer,
-            options={"require": ["exp", "sub", "iss", "aud"]},
-        )
+        payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
         if not payload.get("sub"):
             raise ValueError("Missing subject")
-        if payload.get("aud") == settings.mcp_jwt_audience or payload.get("token_type") == "mcp":
-            verify_mcp_service_token(service_token)
         return payload
-    except HTTPException:
-        raise
     except (jwt.InvalidTokenError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired access token") from exc
 

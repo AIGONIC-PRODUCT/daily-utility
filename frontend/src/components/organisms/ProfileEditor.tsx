@@ -13,6 +13,9 @@ type ProfileDraft = {
   skills: string;
   availability: string;
   daily_pay: string;
+  service_radius_km: string;
+  working_hours: string;
+  bio: string;
   categories: string[];
 };
 
@@ -28,6 +31,9 @@ const draftFromUser = (user: User): ProfileDraft => ({
   skills: user.worker_profile?.skills || '',
   availability: user.worker_profile?.availability || 'Available',
   daily_pay: String(user.worker_profile?.daily_pay || 0),
+  service_radius_km: String(user.worker_profile?.service_radius_km || 15),
+  working_hours: user.worker_profile?.working_hours || '08:00-20:00',
+  bio: user.worker_profile?.bio || '',
   categories: user.worker_profile?.categories || (user.worker_profile?.category ? [user.worker_profile.category] : []),
 });
 
@@ -50,6 +56,9 @@ export function ProfileEditor({ user }: { user: User | null | undefined }) {
     skills: '',
     availability: 'Available',
     daily_pay: '0',
+    service_radius_km: '15',
+    working_hours: '08:00-20:00',
+    bio: '',
     categories: [],
   });
 
@@ -102,6 +111,9 @@ export function ProfileEditor({ user }: { user: User | null | undefined }) {
         skills: draft.skills.trim(),
         availability: draft.availability.trim(),
         daily_pay: Number(draft.daily_pay),
+        service_radius_km: Math.max(1, Math.min(100, Number(draft.service_radius_km) || 15)),
+        working_hours: draft.working_hours.trim() || '08:00-20:00',
+        bio: draft.bio.trim(),
         ...(draft.categories.length ? { categories: draft.categories } : {}),
       } : {}),
     };
@@ -191,6 +203,9 @@ export function ProfileEditor({ user }: { user: User | null | undefined }) {
           <Input label="Skills" maxLength={2000} value={draft.skills} onChange={(event) => setDraft({ ...draft, skills: event.target.value })} />
           <Input label="Daily pay (INR)" type="number" min="0" max="1000000" step="0.01" value={draft.daily_pay} onChange={(event) => setDraft({ ...draft, daily_pay: event.target.value })} />
           <Input label="Availability" maxLength={120} value={draft.availability} onChange={(event) => setDraft({ ...draft, availability: event.target.value })} />
+          <Input label="Service radius (km)" type="number" min="1" max="100" value={draft.service_radius_km} onChange={(event) => setDraft({ ...draft, service_radius_km: event.target.value })} />
+          <Input label="Working hours" maxLength={120} placeholder="08:00-20:00" value={draft.working_hours} onChange={(event) => setDraft({ ...draft, working_hours: event.target.value })} />
+          <Input label="Bio & experience summary" maxLength={2000} value={draft.bio} onChange={(event) => setDraft({ ...draft, bio: event.target.value })} />
             <fieldset className="worker-category-options"><legend>Services you provide</legend>{serviceCategories.map((category) => <label key={category}><input type="checkbox" checked={draft.categories.includes(category)} onChange={(event) => setDraft((current) => {
               const categories = event.target.checked
                 ? [...current.categories, category]

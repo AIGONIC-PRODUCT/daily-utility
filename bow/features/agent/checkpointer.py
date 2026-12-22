@@ -11,11 +11,8 @@ from psycopg_pool import AsyncConnectionPool
 from sqlalchemy import text
 
 from config.database import SessionLocal
-from config.logging_setup import get_logger, set_request_stage
 from config.settings import settings
 from features.agent.schemas import PendingAction
-
-logger = get_logger("checkpointer")
 
 
 class CheckpointManager:
@@ -43,14 +40,12 @@ class CheckpointManager:
             return self._checkpointer
 
         try:
-            logger.debug("Opening PostgreSQL AsyncConnectionPool for LangGraph checkpointer...")
             pool = AsyncConnectionPool(
                 conninfo=conninfo,
                 min_size=1,
                 max_size=10,
-                timeout=5.0,
                 open=False,
-                kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, "connect_timeout": 5},
+                kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
             )
             await pool.open()
             saver = AsyncPostgresSaver(pool)
@@ -58,14 +53,8 @@ class CheckpointManager:
             self._pool = pool
             self._checkpointer = saver
             self._using_postgres = True
-            logger.info("PostgreSQL LangGraph checkpointer ready")
             logfire.info("bow.checkpointer.postgres_ready")
         except Exception as exc:
-            logger.warning(
-                "PostgreSQL checkpointer unavailable (%s: %s); falling back to InMemorySaver",
-                type(exc).__name__,
-                exc,
-            )
             logfire.warn(
                 "bow.checkpointer.postgres_unavailable",
                 error_type=type(exc).__name__,
@@ -169,8 +158,6 @@ class PendingActionStore:
         last_status: str,
         last_model: str,
     ) -> None:
-        set_request_stage("db.pending_action.save")
-        logger.debug("Saving pending action action_id=%s tool=%s thread=%s", pending.action_id, pending.tool_name, thread_id)
         await anyio.to_thread.run_sync(
             self._save_sync,
             scoped_thread_id,
@@ -182,7 +169,6 @@ class PendingActionStore:
         )
 
     async def get(self, scoped_thread_id: str) -> PendingAction | None:
-        set_request_stage("db.pending_action.get")
         row = await anyio.to_thread.run_sync(self._get_sync, scoped_thread_id)
         if not row:
             return None
@@ -195,6 +181,4 @@ class PendingActionStore:
         )
 
     async def delete(self, scoped_thread_id: str) -> None:
-        set_request_stage("db.pending_action.delete")
-        logger.debug("Deleting pending action for scoped_thread=%s", scoped_thread_id)
         await anyio.to_thread.run_sync(self._delete_sync, scoped_thread_id)

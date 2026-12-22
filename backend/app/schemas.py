@@ -1,7 +1,19 @@
 from datetime import datetime
+import math
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _normalize_email(value: str) -> str:
+    cleaned = value.strip().lower()
+    if not EMAIL_RE.match(cleaned):
+        raise ValueError("Enter a valid email address")
+    return cleaned
 
 
 class ORMModel(BaseModel):
@@ -12,24 +24,6 @@ class OtpSendRequest(BaseModel):
     mobile: str = Field(min_length=8, max_length=24)
     purpose: Literal["register", "login"]
 
-
-class OtpVerifyRequest(OtpSendRequest):
-    otp: str = Field(pattern=r"^\d{6}$")
-
-
-class RegisterRequest(OtpVerifyRequest):
-    name: str = Field(min_length=2, max_length=160)
-    email: str | None = Field(default=None, max_length=254)
-    role: Literal["customer", "worker"]
-    password: str | None = Field(default=None, min_length=8, max_length=72)
-    location: str = Field(default="", max_length=240)
-    category: str | None = Field(default=None, max_length=100)
-    categories: list[str] = Field(default_factory=list, max_length=12)
-    skills: str = Field(default="", max_length=2000)
-    experience_years: int = Field(default=0, ge=0, le=60)
-    daily_pay: float = Field(default=0, ge=0, le=1_000_000)
-    availability: str = Field(default="Available", max_length=120)
-
     @field_validator("mobile")
     @classmethod
     def normalize_mobile(cls, value: str) -> str:
@@ -39,10 +33,48 @@ class RegisterRequest(OtpVerifyRequest):
         return value
 
 
+class EmailCheckRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        return _normalize_email(value)
+
+
+class OtpVerifyRequest(OtpSendRequest):
+    otp: str = Field(pattern=r"^\d{6}$")
+
+
+class RegisterRequest(OtpVerifyRequest):
+    name: str = Field(min_length=2, max_length=160)
+    email: str | None = Field(default=None, max_length=254)
+    role: Literal["customer", "worker"]
+    location: str = Field(default="", max_length=240)
+    category: str | None = Field(default=None, max_length=100)
+    categories: list[str] = Field(default_factory=list, max_length=12)
+    skills: str = Field(default="", max_length=2000)
+    experience_years: int = Field(default=0, ge=0, le=60)
+    daily_pay: float = Field(default=0, ge=0, le=1_000_000)
+    availability: str = Field(default="Available", max_length=120)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return _normalize_email(value)
+
+
 class LoginPasswordRequest(BaseModel):
     email_or_id: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=8, max_length=72)
     role: Literal["customer", "worker"] | None = None
+
+
+class BookingItemInput(BaseModel):
+    service_id: int
+    quantity: int = Field(default=1, ge=1, le=10)
 
 
 class BookingCreate(BaseModel):
@@ -53,6 +85,33 @@ class BookingCreate(BaseModel):
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
     instructions: str = Field(default="", max_length=3000)
+    preferred_worker_id: str | None = Field(default=None, max_length=36)
+    items: list[BookingItemInput] = Field(default_factory=list, max_length=10)
+
+    @field_validator("longitude")
+    @classmethod
+    def require_coordinate_pair(cls, value: float | None, info):
+        latitude = info.data.get("latitude")
+        if (latitude is None) != (value is None):
+            raise ValueError("Provide both latitude and longitude, or neither")
+        return value
+
+    @field_validator("scheduled_at")
+    @classmethod
+    def require_scheduled_time(cls, value: datetime | None, info):
+        if info.data.get("booking_type") == "scheduled" and value is None:
+            raise ValueError("Choose a date and time for a scheduled booking")
+        return value
+
+
+class BatchBookingCreate(BaseModel):
+    booking_type: Literal["scheduled", "instant"] = "scheduled"
+    scheduled_at: datetime | None = None
+    address: str = Field(min_length=4, max_length=1000)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    instructions: str = Field(default="", max_length=3000)
+    items: list[BookingItemInput] = Field(min_length=1, max_length=10)
 
     @field_validator("longitude")
     @classmethod
@@ -74,16 +133,6 @@ class BookingCancellationRequest(BaseModel):
     reason: str = Field(min_length=3, max_length=500)
 
 
-class BookingCancelOptionalRequest(BaseModel):
-    reason: str = Field(default="", max_length=500)
-
-
-class BookingUpdate(BaseModel):
-    scheduled_at: datetime | None = None
-    address: str | None = Field(default=None, min_length=4, max_length=1000)
-    instructions: str | None = Field(default=None, max_length=3000)
-
-
 class BookingRescheduleRequest(BaseModel):
     scheduled_at: datetime
     reason: str = Field(min_length=3, max_length=500)
@@ -96,6 +145,20 @@ class AssignmentRequest(BaseModel):
 class StatusRequest(BaseModel):
     status: Literal["on_the_way", "arrived", "in_progress", "completed", "closed"]
     note: str = Field(default="", max_length=1000)
+    otp: str | None = Field(default=None, max_length=6)
+
+
+class OtpVerificationPayload(BaseModel):
+    otp: str = Field(pattern=r"^\d{4}$")
+    kind: Literal["booking", "completion"] = "booking"
+
+
+class NoShowReportRequest(BaseModel):
+    reason: str = Field(default="Reported no-show", min_length=3, max_length=500)
+
+
+class BookingMessageCreate(BaseModel):
+    message: str = Field(min_length=1, max_length=1500)
 
 
 class ChargeItemInput(BaseModel):
@@ -118,7 +181,27 @@ class ChargeDecision(BaseModel):
 class LocationUpdate(BaseModel):
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
-    accuracy_m: float | None = Field(default=None, ge=0, le=100000)
+    accuracy_m: float | None = Field(default=None, ge=0, le=1_000_000)
+
+
+class InvoicePlatformFeeUpdate(BaseModel):
+    platform_fee: int = Field(ge=0, le=1_000_000)
+
+    @field_validator("platform_fee", mode="before")
+    @classmethod
+    def validate_whole_rupee_integer(cls, value: object) -> int:
+        if isinstance(value, bool):
+            raise ValueError("Platform fee must be a valid whole-number rupee amount")
+        if isinstance(value, float):
+            raise ValueError("Platform fee must be a whole rupee amount; decimals are not allowed")
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not re.fullmatch(r"\d+", cleaned):
+                raise ValueError("Platform fee must be a non-negative whole rupee integer")
+            return int(cleaned)
+        if isinstance(value, int):
+            return value
+        raise ValueError("Platform fee must be a valid whole-number rupee amount")
 
 
 class ProfileUpdate(BaseModel):
@@ -129,6 +212,9 @@ class ProfileUpdate(BaseModel):
     availability: str | None = Field(default=None, max_length=120)
     categories: list[str] | None = Field(default=None, max_length=12)
     daily_pay: float | None = Field(default=None, ge=0, le=1_000_000)
+    service_radius_km: int | None = Field(default=None, ge=1, le=100)
+    working_hours: str | None = Field(default=None, max_length=120)
+    bio: str | None = Field(default=None, max_length=2000)
 
 
 class WorkerAvailabilityUpdate(BaseModel):
@@ -138,6 +224,31 @@ class WorkerAvailabilityUpdate(BaseModel):
 class WorkerProfileLocationUpdate(BaseModel):
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
+
+
+class WorkerLeaveCreate(BaseModel):
+    start_date: datetime
+    end_date: datetime
+    reason: str = Field(default="", max_length=400)
+
+
+class WorkerBankAccountCreate(BaseModel):
+    account_holder: str = Field(min_length=2, max_length=160)
+    bank_name: str = Field(min_length=2, max_length=160)
+    account_number: str = Field(min_length=4, max_length=32)
+    ifsc_code: str = Field(min_length=4, max_length=20)
+    upi_id: str = Field(default="", max_length=120)
+
+
+class WorkerPayoutCreate(BaseModel):
+    amount: float | None = Field(default=None, gt=0, le=1_000_000)
+    bank_account_id: str | None = Field(default=None, max_length=36)
+    period_label: str = Field(default="Direct bank payout", max_length=80)
+
+
+class PayoutStatusUpdate(BaseModel):
+    status: Literal["processing", "paid", "rejected"]
+    reference_note: str = Field(default="", max_length=240)
 
 
 class AddressCreate(BaseModel):
@@ -152,6 +263,20 @@ class ReviewCreate(BaseModel):
     comment: str = Field(default="", max_length=2000)
 
 
+class ComplaintCreate(BaseModel):
+    booking_id: str | None = Field(default=None, max_length=36)
+    against_user_id: str | None = Field(default=None, max_length=36)
+    kind: Literal["complaint", "dispute"] = "complaint"
+    category: str = Field(default="Service quality", min_length=2, max_length=80)
+    severity: Literal["low", "medium", "high"] = "medium"
+    description: str = Field(min_length=5, max_length=2000)
+
+
+class ComplaintUpdate(BaseModel):
+    status: Literal["open", "investigating", "resolved", "dismissed"]
+    resolution_note: str = Field(default="", max_length=2000)
+
+
 class ChatMessage(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field(min_length=1, max_length=4000)
@@ -161,29 +286,18 @@ class AIChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     history: list[ChatMessage] = Field(default_factory=list, max_length=20)
     language: Literal["en", "ta", "hi"] = "en"
-    thread_id: str | None = Field(default=None, max_length=120)
-    mode: Literal["text", "voice"] = "text"
-
-
-class AgentChatGatewayRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=4000)
-    thread_id: str | None = Field(default=None, max_length=120)
-    mode: Literal["text", "voice"] = "text"
-    location: str | None = Field(default=None, max_length=240)
-    language: Literal["en", "ta", "hi"] = "en"
-
-
-class AgentConfirmGatewayRequest(BaseModel):
-    thread_id: str = Field(min_length=1, max_length=120)
-    action_id: str = Field(min_length=1, max_length=120)
-    decision: Literal["approve", "reject"]
-    mode: Literal["text", "voice"] = "text"
-    note: str = Field(default="", max_length=500)
 
 
 class AISearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=500)
     limit: int = Field(default=5, ge=1, le=10)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
+
+class AIPriceEstimateRequest(BaseModel):
+    service_id: int
+    items_count: int = Field(default=1, ge=1, le=10)
 
 
 class OtpSendResponse(BaseModel):
@@ -214,6 +328,11 @@ class PaymentVerification(BaseModel):
     razorpay_signature: str = Field(min_length=1, max_length=128)
 
 
+class PaymentFailureRequest(BaseModel):
+    razorpay_order_id: str | None = Field(default=None, max_length=80)
+    reason: str = Field(default="", max_length=240)
+
+
 class RefundCreate(BaseModel):
     amount_paise: int | None = Field(default=None, ge=100)
     reason: str = Field(min_length=3, max_length=240)
@@ -222,19 +341,70 @@ class RefundCreate(BaseModel):
 class ServiceCreate(BaseModel):
     name: str = Field(min_length=2, max_length=160)
     category: str = Field(min_length=1, max_length=100)
+    subcategory: str = Field(default="General", min_length=1, max_length=100)
     worker_category: str = Field(min_length=1, max_length=100)
     description: str = Field(default="", max_length=4000)
     base_price: float = Field(ge=0, le=1_000_000)
     is_free: bool = False
+    is_featured: bool = False
+    offer_label: str | None = Field(default=None, max_length=80)
+    discount_percent: int = Field(default=0, ge=0, le=90)
     duration: str = Field(default="1 hour", min_length=1, max_length=80)
 
 
 class ServiceUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=160)
     category: str | None = Field(default=None, min_length=1, max_length=100)
+    subcategory: str | None = Field(default=None, min_length=1, max_length=100)
     worker_category: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=4000)
     base_price: float | None = Field(default=None, ge=0, le=1_000_000)
     is_free: bool | None = None
+    is_featured: bool | None = None
+    offer_label: str | None = Field(default=None, max_length=80)
+    discount_percent: int | None = Field(default=None, ge=0, le=90)
     duration: str | None = Field(default=None, min_length=1, max_length=80)
     active: bool | None = None
+
+
+class CategoryCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    description: str = Field(default="", max_length=500)
+    image_key: str = Field(default="home-cleaning.webp", max_length=120)
+    sort_order: int = Field(default=0, ge=0, le=1000)
+
+
+class SubcategoryCreate(BaseModel):
+    category_id: str = Field(min_length=1, max_length=36)
+    name: str = Field(min_length=2, max_length=100)
+    description: str = Field(default="", max_length=500)
+
+
+class BranchCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    city: str = Field(min_length=2, max_length=120)
+    address: str = Field(default="", max_length=1000)
+    phone: str = Field(default="", max_length=24)
+    manager_name: str = Field(default="", max_length=160)
+
+
+class CampaignCreate(BaseModel):
+    title: str = Field(min_length=2, max_length=160)
+    subtitle: str = Field(default="", max_length=240)
+    badge: str = Field(default="OFFER", max_length=40)
+    discount_text: str = Field(default="Save ₹100", max_length=60)
+    target_category: str | None = Field(default=None, max_length=100)
+
+
+class PlatformSettingsUpdate(BaseModel):
+    commission_percent: float = Field(ge=0, le=50)
+    gst_percent: float = Field(default=0, ge=0, le=28)
+
+
+class DeviceTokenCreate(BaseModel):
+    platform: Literal["web", "android", "ios"] = "web"
+    token: str = Field(min_length=10, max_length=500)
+
+
+class BookingShareRequest(BaseModel):
+    regenerate: bool = False

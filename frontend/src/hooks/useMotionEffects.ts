@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 
 const REVEAL_SELECTOR = [
-  '.page-title', '.hero-card', '.service-card', '.category-item', '.provider-directory',
+  '.page-title', '.hero-card', '.service-card', '.category-item',
   '.provider-card', '.booking-list-item', '.job-card', '.stat-card', '.tracking-card',
   '.booking-map', '.invoice-summary', '.worker-review', '.service-admin-row',
   '.notification-card', '.settings-panel', '.profile-card', '.detail-hero', '.trust-strip',

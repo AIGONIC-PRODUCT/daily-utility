@@ -7,10 +7,7 @@ import jwt
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from config.logging_setup import get_logger, set_request_stage
 from config.settings import settings
-
-logger = get_logger("auth")
 
 _request_mcp_token: ContextVar[str | None] = ContextVar("bow_request_mcp_token", default=None)
 
@@ -107,11 +104,9 @@ class GatewayAuthASGIMiddleware:
             for key, value in scope.get("headers", [])
         }
         if settings.service_auth_secret:
-            set_request_stage("auth.verify_gateway_service_token")
             try:
                 verify_backend_service_token(raw_headers.get("x-service-token"))
             except PermissionError as exc:
-                logger.warning("Gateway auth rejected on %s %s: %s", scope_type, path, exc)
                 if scope_type == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                     return

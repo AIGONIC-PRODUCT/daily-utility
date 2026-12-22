@@ -23,15 +23,12 @@ import httpx
 import logfire
 from opentelemetry.propagate import inject
 
-from config.logging_setup import get_logger, get_request_id, set_request_stage
 from config.settings import settings
 from features.auth import (
     create_bow_service_token,
     decode_pre_minted_mcp_token,
     get_request_mcp_token,
 )
-
-logger = get_logger("mcp_bridge")
 
 READ_ONLY_TOOLS = frozenset({
     "find_services_and_professionals",
@@ -126,21 +123,15 @@ class BowMCPClient:
         headers: dict[str, str] = {"Authorization": f"Bearer {token}"}
         inject(headers)
         url = f"{settings.backend_url.rstrip('/')}/api/auth/mcp-token"
-        set_request_stage("backend.auth_mcp_token")
-        t0 = time.perf_counter()
-        logger.debug("Exchanging user token for MCP token at %s", url)
 
         try:
             resp = await self._get_http_client().post(url, headers=headers)
         except httpx.HTTPError as exc:
-            logger.error("Backend token exchange failed (%s: %s) url=%s", type(exc).__name__, exc, url)
             raise MCPUnavailableError(f"Could not reach Backend auth endpoint: {type(exc).__name__}") from exc
 
-        logger.debug("Backend token exchange status=%s elapsed_ms=%.2f", resp.status_code, (time.perf_counter() - t0) * 1000)
         if resp.status_code in (401, 403):
             raise MCPAuthError("User authentication token is invalid or expired")
         if resp.status_code >= 400:
-            logger.error("Backend token exchange returned %s", resp.status_code)
             raise MCPUnavailableError(f"Backend token exchange failed ({resp.status_code})")
 
         payload = resp.json()
@@ -182,21 +173,15 @@ class BowMCPClient:
         headers: dict[str, str] = {"Authorization": f"Bearer {token}"}
         inject(headers)
         url = f"{settings.backend_url.rstrip('/')}/api/auth/me"
-        set_request_stage("backend.auth_me")
-        t0 = time.perf_counter()
-        logger.debug("Fetching user profile at %s", url)
 
         try:
             resp = await self._get_http_client().get(url, headers=headers)
         except httpx.HTTPError as exc:
-            logger.error("Backend /api/auth/me failed (%s: %s) url=%s", type(exc).__name__, exc, url)
             raise MCPUnavailableError(f"Could not reach Backend profile endpoint: {type(exc).__name__}") from exc
 
-        logger.debug("Backend /api/auth/me status=%s elapsed_ms=%.2f", resp.status_code, (time.perf_counter() - t0) * 1000)
         if resp.status_code in (401, 403):
             raise MCPAuthError("User authentication token is invalid or expired")
         if resp.status_code >= 400:
-            logger.error("Backend /api/auth/me returned %s", resp.status_code)
             raise MCPUnavailableError(f"Backend profile lookup failed ({resp.status_code})")
         profile = resp.json()
         self._cache_set(self._profile_cache, cache_key, profile, now_monotonic + 15.0)
@@ -210,19 +195,15 @@ class BowMCPClient:
                 headers["X-Service-Token"] = create_bow_service_token()
             except RuntimeError as exc:
                 raise MCPAuthError(str(exc)) from exc
-        req_id = get_request_id()
-        if req_id and req_id != "-":
-            headers["X-Request-ID"] = req_id
         inject(headers)
         return headers
 
     async def check_health(self) -> dict[str, Any]:
         """Non-throwing health probe for the external MCP HTTP server."""
         started = time.perf_counter()
-        health_url = self._health_url()
         try:
             resp = await self._get_http_client().get(
-                health_url,
+                self._health_url(),
                 params={"shallow": "true"},
                 timeout=settings.mcp_connect_timeout_seconds,
             )
@@ -235,7 +216,6 @@ class BowMCPClient:
                 "details": body,
             }
         except Exception as exc:
-            logger.warning("MCP health check failed url=%s error=%s: %s", health_url, type(exc).__name__, exc)
             return {
                 "reachable": False,
                 "status_code": None,
@@ -264,6 +244,7 @@ class BowMCPClient:
                 "session",
                 "timed out",
                 "timeout",
+                "404",
                 "502",
                 "503",
                 "504",
@@ -296,44 +277,22 @@ class BowMCPClient:
         last_exc: Exception | None = None
         for attempt in range(max_attempts):
             try:
-                set_request_stage(f"mcp.build_headers:{tool_name or 'list_tools'}")
                 headers = await self._build_mcp_headers(user_bearer_token)
-                set_request_stage(f"mcp.connect:{tool_name or 'list_tools'}:attempt={attempt + 1}")
-                logger.debug(
-                    "Opening MCP HTTP session url=%s op=%s attempt=%d/%d",
-                    settings.mcp_server_url,
-                    tool_name or "list_tools",
-                    attempt + 1,
-                    max_attempts,
-                )
                 transport = StreamableHttpTransport(url=settings.mcp_server_url, headers=headers)
                 async with Client(
                     transport,
                     timeout=settings.mcp_request_timeout_seconds,
                     init_timeout=settings.mcp_connect_timeout_seconds,
                 ) as client:
-                    set_request_stage(f"mcp.exec:{tool_name or 'list_tools'}")
                     return await operation(client, attempt), None
             except (MCPAuthError, AuthorizationError) as exc:
-                logger.warning("MCP auth rejected (%s: %s) op=%s", type(exc).__name__, exc, tool_name or "list_tools")
                 raise MCPAuthError(str(exc)) from exc
-            except MCPToolCallError as exc:
-                logger.warning("MCP tool error (%s) op=%s", exc, tool_name or "list_tools")
+            except MCPToolCallError:
                 raise
             except (ClientError, ToolError, ValidationError, NotFoundError, McpError) as exc:
-                logger.warning("MCP protocol/tool error (%s: %s) op=%s", type(exc).__name__, exc, tool_name or "list_tools")
                 raise MCPToolCallError(str(exc)) from exc
             except Exception as exc:
                 last_exc = exc
-                logger.warning(
-                    "MCP transport/call exception attempt=%d/%d op=%s url=%s error=%s: %s",
-                    attempt + 1,
-                    max_attempts,
-                    tool_name or "list_tools",
-                    settings.mcp_server_url,
-                    type(exc).__name__,
-                    exc,
-                )
                 if tool_name and ("401" in str(exc) or "unauthorized" in str(exc).lower()):
                     cache_key = hashlib.sha256(user_bearer_token.strip().encode("utf-8")).hexdigest()
                     self._mcp_token_cache.pop(cache_key, None)
@@ -415,13 +374,6 @@ class BowMCPClient:
             if last_exc is None:
                 return data
 
-        logger.error(
-            "MCP call failed permanently tool=%s url=%s error=%s: %s",
-            tool_name,
-            settings.mcp_server_url,
-            type(last_exc).__name__ if last_exc else "UnknownError",
-            last_exc,
-        )
         logfire.error(
             "bow.mcp.call_failed",
             tool=tool_name,

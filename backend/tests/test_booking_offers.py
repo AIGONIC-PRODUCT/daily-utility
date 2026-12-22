@@ -1,15 +1,17 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from fastapi import BackgroundTasks
+from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.db.session import Base
 from app.endpoint.v1.bookings.router import accept_booking, cancel_accepted_booking, create_booking
 from app.endpoint.v1.agency.router import agency_workers
+from app.endpoint.v1.profile.router import update_worker_availability
+from app.endpoint.v1.workers.router import worker_dashboard
 from app.models import BookingOffer, Notification, Service, User, WorkerProfile
-from app.schemas import BookingCreate
+from app.schemas import BookingCreate, WorkerAvailabilityUpdate
 
 
 class BookingOfferTests(unittest.TestCase):
@@ -163,21 +165,21 @@ class BookingOfferTests(unittest.TestCase):
             select(Notification.id).where(
                 Notification.booking_id == booking["id"],
                 Notification.user_id == self.customer.id,
-                Notification.title == "Booking request received",
+                Notification.title == "Booking Request Received",
             )
         ))
         self.assertIsNotNone(self.db.scalar(
             select(Notification.id).where(
                 Notification.booking_id == booking["id"],
                 Notification.user_id == self.customer.id,
-                Notification.title == "Booking accepted",
+                Notification.title == "Booking Accepted",
             )
         ))
 
         cancelled = cancel_accepted_booking(booking["id"], BackgroundTasks(), self.db, self.available_worker)
         self.assertEqual(cancelled["status"], "pending")
         self.assertIsNone(cancelled["worker_id"])
-        self.assertIsNotNone(self.db.scalar(
+        self.assertIsNone(self.db.scalar(
             select(Notification.id).where(
                 Notification.booking_id == booking["id"],
                 Notification.user_id == self.customer.id,
@@ -214,4 +216,51 @@ class BookingOfferTests(unittest.TestCase):
         by_id = {worker["id"]: worker for worker in workers}
         self.assertTrue(by_id[self.available_worker.id]["is_active"])
         self.assertTrue(by_id[self.available_worker.id]["worker_profile"]["is_available"])
+
+    def test_pending_worker_cannot_turn_availability_on(self):
+        pending_worker = User(
+            id="worker-pending",
+            name="Pending Worker",
+            mobile="+919876543219",
+            role="worker",
+            is_active=True,
+        )
+        self.db.add_all([
+            pending_worker,
+            WorkerProfile(
+                user_id=pending_worker.id,
+                category="Plumbing",
+                location="Coimbatore",
+                verification_status="Pending",
+                is_available=False,
+            ),
+        ])
+        self.db.commit()
+
+        with self.assertRaises(HTTPException) as ctx:
+            update_worker_availability(WorkerAvailabilityUpdate(is_available=True), self.db, pending_worker)
+        self.assertEqual(ctx.exception.status_code, 403)
+
+        booking = create_booking(
+            BookingCreate(
+                service_id=1,
+                booking_type="instant",
+                address="100 Race Course Rd, Coimbatore",
+            ),
+            BackgroundTasks(),
+            self.db,
+            self.customer,
+        )
+        offer_ids = {
+            offer.worker_id
+            for offer in self.db.scalars(select(BookingOffer).where(BookingOffer.booking_id == booking["id"])).all()
+        }
+        self.assertNotIn(pending_worker.id, offer_ids)
+        dash = worker_dashboard(self.db, pending_worker)
+        self.assertFalse(dash["is_available"])
+        self.assertEqual(dash["verification_status"], "Pending")
+        self.assertEqual(dash["jobs"], [])
+
+        saved_off = update_worker_availability(WorkerAvailabilityUpdate(is_available=False), self.db, pending_worker)
+        self.assertFalse(saved_off["is_available"])
 

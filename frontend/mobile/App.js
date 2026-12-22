@@ -7,7 +7,7 @@ import en from '../locales/en.json';
 import ta from '../locales/ta.json';
 import hi from '../locales/hi.json';
 
-const API=(process.env.EXPO_PUBLIC_API_URL||'http://localhost:8000/api').replace(/\/$/,'');
+const API=(process.env.EXPO_PUBLIC_API_URL||'http://localhost:8001/api').replace(/\/$/,'');
 const C={ink:'#102b2d',muted:'#75898a',teal:'#078b7b',mint:'#e8f6f1',line:'#e7eeeb',white:'#fff',bg:'#f7faf9',orange:'#e6a45e'};
 const demo={customer:['customer.test@workerconnect.local','CustomerTest123!'],worker:['worker.test@workerconnect.local','WorkerTest123!'],agency:['admin@workerconnect.local','ChangeMe123!']};
 const catalogs={en,ta,hi};
