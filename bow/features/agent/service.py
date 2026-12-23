@@ -1,20 +1,26 @@
 from collections import OrderedDict
+import inspect
 import time
 from typing import Any, Callable
 from uuid import uuid4
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 import logfire
 
 from config.llm import get_gemini_llm
+from config.logging_setup import get_logger, get_request_id, set_request_stage
 from config.settings import settings
+
+logger = get_logger("agent.service")
 from features.agent.checkpointer import CheckpointManager, PendingActionStore
 from features.agent.context import (
     AgentUserContext,
     build_agent_context,
     build_mcp_tools,
     build_system_prompt,
+    get_static_system_prefix,
 )
+from features.agent.conversation_store import ConversationStore
 from features.agent.formatter import (
     build_degraded_response,
     build_ui_card,
@@ -23,6 +29,7 @@ from features.agent.formatter import (
 )
 from features.agent.graph import build_agent_graph
 from features.agent.memory import ContextCache, MemoryStore
+from features.agent.optimizer import AgentCacheSuite, estimate_tokens, extract_turn_usage
 from features.agent.router import IntentSentimentResult, classify_intent_and_sentiment
 from features.agent.schemas import (
     AgentChatRequest,
@@ -31,21 +38,47 @@ from features.agent.schemas import (
     PendingAction,
     UICard,
 )
+from features.agent.summarizer import ConversationSummaryAgent
 from features.mcp_bridge import (
     MCPAuthError,
     MCPToolCallError,
+    MCPUnavailableError,
     mcp_client,
 )
 
 
-class AgentService:
-    """Manages PostgreSQL checkpoints, memory/TTL cache, fast-path routing, and HITL."""
+def _build_llm(llm_factory: Callable[..., Any], *, max_output_tokens: int) -> Any:
+    """Invoke llm_factory passing max_output_tokens only when accepted by its signature."""
+    try:
+        sig = inspect.signature(llm_factory)
+        if "max_output_tokens" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            return llm_factory(max_output_tokens=max_output_tokens)
+    except (ValueError, TypeError):
+        pass
+    return llm_factory()
 
-    def __init__(self, llm_factory: Callable[[], Any] = get_gemini_llm) -> None:
+
+class AgentService:
+    """Manages PostgreSQL checkpoints, conversation/telemetry tables, token budgeting, and HITL."""
+
+    def __init__(
+        self,
+        llm_factory: Callable[..., Any] = get_gemini_llm,
+        conversation_store: ConversationStore | None = None,
+    ) -> None:
         self._checkpoint_mgr = CheckpointManager()
         self._pending_store = PendingActionStore()
         self._context_cache = ContextCache(ttl_seconds=30.0)
         self._memory_store = MemoryStore()
+        self._caches = AgentCacheSuite()
+        self._conv_store = conversation_store or ConversationStore()
+        self._summary_agent = ConversationSummaryAgent(
+            store=self._conv_store,
+            caches=self._caches,
+            llm_factory=llm_factory,
+        )
         self._graph = build_agent_graph(self._checkpoint_mgr.checkpointer)
         self._llm_factory = llm_factory
         self._thread_meta: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -88,8 +121,45 @@ class AgentService:
             "last_model": meta.get("model", settings.gemini_model),
         }
 
+    async def list_user_sessions(self, user_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        return await self._conv_store.list_sessions(user_id, limit=limit)
+
+    async def get_session_history(self, user_id: str, thread_id: str) -> dict[str, Any] | None:
+        scoped = f"{user_id}:{thread_id}"
+        return await self._conv_store.get_session_with_messages(scoped)
+
+    async def get_usage_metrics(self, user_id: str | None = None) -> dict[str, Any]:
+        return await self._conv_store.get_metrics(user_id=user_id)
+
+    async def _record_turn(self, scoped_thread: str, user_text: str, reply_text: str) -> None:
+        """Persist a completed confirmation or degraded turn to the thread checkpoint."""
+        cfg = {"configurable": {"thread_id": scoped_thread}}
+        try:
+            snapshot = await self._graph.aget_state(cfg)
+            msgs = (snapshot.values or {}).get("messages", []) if snapshot else []
+            last_msg = msgs[-1] if msgs else None
+            to_append: list[Any] = []
+            if not (isinstance(last_msg, HumanMessage) and last_msg.content == user_text):
+                to_append.append(HumanMessage(content=user_text))
+            to_append.append(AIMessage(content=reply_text))
+            await self._graph.aupdate_state(cfg, {"messages": to_append, "pending_action": None})
+        except Exception as exc:
+            logfire.warn("bow.agent.checkpoint_record_failed", error_type=type(exc).__name__)
+
     @staticmethod
-    def _fast_path_reply_text(ctx: AgentUserContext, intent_info: IntentSentimentResult) -> str:
+    def _fast_path_reply_text(
+        ctx: AgentUserContext,
+        intent_info: IntentSentimentResult,
+        language: str = "en",
+    ) -> str:
+        if language == "ta":
+            if intent_info.intent == "help":
+                return f"வணக்கம் {ctx.name}, பிளம்பர் அல்லது வீட்டு சேவைகளைத் தேடவும், முன்பதிவு செய்யவும், மாற்றவும் அல்லது ரத்து செய்யவும் நான் உதவுவேன்."
+            return f"வணக்கம் {ctx.name}! இன்று நான் உங்களுக்கு எவ்வாறு உதவலாம்? சேவைகளைத் தேட அல்லது உங்கள் முன்பதிவுகளைப் பார்க்கக் கேளுங்கள்."
+        if language == "hi":
+            if intent_info.intent == "help":
+                return f"नमस्ते {ctx.name}, मैं प्लंबर या घरेलू सेवाएं खोजने, बुकिंग शेड्यूल करने, बदलने या रद्द करने में आपकी मदद कर सकता हूँ।"
+            return f"नमस्ते {ctx.name}! आज मैं आपकी क्या मदद कर सकता हूँ? आप सेवाएं खोजने या अपनी बुकिंग देखने के लिए कह सकते हैं।"
         if intent_info.intent == "help":
             return (
                 f"Hi {ctx.name}, I can help you find plumbers or home services, "
@@ -112,15 +182,38 @@ class AgentService:
     ) -> AgentResponse:
         """Process a voice/text message with PostgreSQL checkpoints, memory, and fast-path routing."""
         started = time.perf_counter()
-
+        set_request_stage("agent.fetch_profile")
         profile = await mcp_client.fetch_user_profile(user_bearer_token)
         user_id = str(profile["id"])
         public_thread_id, scoped_thread = self._scoped_thread_id(user_id, request.thread_id)
+        req_id = get_request_id()
 
+        session_row = await self._conv_store.ensure_session(
+            scoped_thread_id=scoped_thread,
+            user_id=user_id,
+            thread_id=public_thread_id,
+            organization_id=profile.get("organization_id"),
+            mode=request.mode,
+            language=request.language,
+            model=settings.gemini_model,
+        )
+
+        set_request_stage("agent.check_pending")
         existing_pending = await self._pending_store.get(scoped_thread)
         intent_info = classify_intent_and_sentiment(
             request.message,
             has_pending_action=(existing_pending is not None),
+        )
+        logger.debug(
+            "handle_message user=%s thread=%s mode=%s lang=%s intent=%s sentiment=%s fast_path=%s has_pending=%s",
+            user_id,
+            public_thread_id,
+            request.mode,
+            request.language,
+            intent_info.intent,
+            intent_info.sentiment,
+            intent_info.fast_path,
+            existing_pending is not None,
         )
 
         if existing_pending and intent_info.intent in {"confirm", "reject"}:
@@ -149,6 +242,7 @@ class AgentService:
             fast_path=intent_info.fast_path,
             checkpointer="postgres" if self.using_postgres_checkpointer else "memory",
         ):
+            set_request_stage("agent.build_context")
             ctx = await build_agent_context(
                 user_bearer_token,
                 profile=profile,
@@ -158,8 +252,16 @@ class AgentService:
                 memory_store=self._memory_store,
             )
 
+            rolling_summary, active_state, summary_cache_hit = await self._summary_agent.prepare_context_summary(
+                session=session_row,
+                scoped_thread_id=scoped_thread,
+            )
+
             if intent_info.fast_path:
-                fast_reply = self._fast_path_reply_text(ctx, intent_info)
+                set_request_stage("agent.fast_path")
+                if existing_pending:
+                    await self._pending_store.delete(scoped_thread)
+                fast_reply = self._fast_path_reply_text(ctx, intent_info, request.language)
                 await self._graph.ainvoke(
                     {
                         "messages": [HumanMessage(content=request.message)],
@@ -171,14 +273,58 @@ class AgentService:
                     },
                     config={"configurable": {"thread_id": scoped_thread}},
                 )
+                latency_ms = round((time.perf_counter() - started) * 1000, 2)
                 self._set_thread_meta(scoped_thread, "completed")
+                fast_card = UICard(
+                    type="info",
+                    title=f"Welcome, {ctx.name}",
+                    subtitle="Ready to help with services and bookings.",
+                )
+                token_usage = {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cached_input_tokens": 0,
+                    "total_tokens": 0,
+                    "agent_iterations": 0,
+                    "estimated_cost_usd": 0.0,
+                    "cache_hits": {"fast_path": True},
+                }
+                if session_row:
+                    await self._conv_store.record_turn(
+                        session_id=session_row["id"],
+                        user_text=request.message,
+                        assistant_text=fast_reply,
+                        spoken_text=format_spoken_text(fast_reply),
+                        status="completed",
+                        model=settings.gemini_model,
+                        mode=request.mode,
+                        language=request.language,
+                        request_id=req_id,
+                        intent=intent_info.intent,
+                        sentiment=intent_info.sentiment,
+                        fast_path_used=True,
+                        input_tokens=0,
+                        output_tokens=0,
+                        cached_input_tokens=0,
+                        total_tokens=0,
+                        agent_iterations=0,
+                        tools_used=[],
+                        latency_ms=latency_ms,
+                        estimated_cost_usd=0.0,
+                        cache_hits=token_usage["cache_hits"],
+                        budget_snapshot={"summary_tokens": estimate_tokens(rolling_summary)},
+                        ui_card=fast_card.model_dump(mode="json"),
+                        pending_action=None,
+                        active_state_patch={"last_intent": intent_info.intent},
+                        task_succeeded=True,
+                    )
                 logfire.info(
                     "bow.agent.fast_path_completed",
                     user_id=ctx.user_id,
                     thread_id=public_thread_id,
                     intent=intent_info.intent,
                     sentiment=intent_info.sentiment,
-                    latency_ms=round((time.perf_counter() - started) * 1000, 2),
+                    latency_ms=latency_ms,
                 )
                 return AgentResponse(
                     thread_id=public_thread_id,
@@ -186,22 +332,112 @@ class AgentService:
                     mode=request.mode,
                     reply=fast_reply,
                     spoken_text=format_spoken_text(fast_reply),
-                    ui_card=UICard(
-                        type="info",
-                        title=f"Welcome, {ctx.name}",
-                        subtitle="Ready to help with services and bookings.",
-                    ),
+                    ui_card=fast_card,
                     model=settings.gemini_model,
                     intent=intent_info.intent,
                     sentiment=intent_info.sentiment,
                     fast_path_used=True,
+                    token_usage=token_usage,
                 )
 
-            system_prompt = build_system_prompt(ctx, request.mode, intent_info)
+            # Check Semantic Cache for repeatable informational/general catalog queries (0 LLM tokens).
+            semantic_hit_payload = self._caches.get_semantic_reply(
+                role=ctx.role,
+                language=request.language,
+                intent=intent_info.intent,
+                message=request.message,
+            )
+            if semantic_hit_payload is not None and not existing_pending:
+                set_request_stage("agent.semantic_cache_hit")
+                cached_reply = str(semantic_hit_payload.get("reply") or "")
+                cached_card = semantic_hit_payload.get("ui_card")
+                cached_tools = list(semantic_hit_payload.get("tools_used") or [])
+                await self._record_turn(scoped_thread, request.message, cached_reply)
+                latency_ms = round((time.perf_counter() - started) * 1000, 2)
+                self._set_thread_meta(scoped_thread, "completed")
+                token_usage = {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cached_input_tokens": 0,
+                    "total_tokens": 0,
+                    "agent_iterations": 0,
+                    "estimated_cost_usd": 0.0,
+                    "cache_hits": {"semantic": True, "summary": summary_cache_hit},
+                }
+                if session_row:
+                    await self._conv_store.record_turn(
+                        session_id=session_row["id"],
+                        user_text=request.message,
+                        assistant_text=cached_reply,
+                        spoken_text=format_spoken_text(cached_reply),
+                        status="completed",
+                        model=settings.gemini_model,
+                        mode=request.mode,
+                        language=request.language,
+                        request_id=req_id,
+                        intent=intent_info.intent,
+                        sentiment=intent_info.sentiment,
+                        fast_path_used=True,
+                        input_tokens=0,
+                        output_tokens=0,
+                        cached_input_tokens=0,
+                        total_tokens=0,
+                        agent_iterations=0,
+                        tools_used=cached_tools,
+                        latency_ms=latency_ms,
+                        estimated_cost_usd=0.0,
+                        cache_hits=token_usage["cache_hits"],
+                        budget_snapshot={"summary_tokens": estimate_tokens(rolling_summary)},
+                        ui_card=cached_card,
+                        pending_action=None,
+                        active_state_patch={"last_intent": intent_info.intent},
+                        task_succeeded=True,
+                    )
+                return AgentResponse(
+                    thread_id=public_thread_id,
+                    status="completed",
+                    mode=request.mode,
+                    reply=cached_reply,
+                    spoken_text=format_spoken_text(cached_reply),
+                    ui_card=UICard(**cached_card) if cached_card else None,
+                    model=settings.gemini_model,
+                    tools_used=cached_tools,
+                    intent=intent_info.intent,
+                    sentiment=intent_info.sentiment,
+                    fast_path_used=True,
+                    token_usage=token_usage,
+                )
+
+            retrieved_knowledge, retrieval_cache_hit = self._caches.retrieve_knowledge(
+                request.message,
+                intent_info.intent,
+                intent_info.detected_category,
+            )
+            _, prompt_prefix_hit = self._caches.record_prompt_prefix(
+                request.mode,
+                get_static_system_prefix(request.mode),
+            )
+            system_prompt = build_system_prompt(
+                ctx,
+                request.mode,
+                intent_info,
+                language=request.language,
+                rolling_summary=rolling_summary,
+                active_state=active_state,
+                retrieved_knowledge=retrieved_knowledge,
+            )
             tools = build_mcp_tools(user_bearer_token) if ctx.mcp_available else []
+            prior_snapshot = await self._graph.aget_state({"configurable": {"thread_id": scoped_thread}})
+            prior_msg_count = len((prior_snapshot.values or {}).get("messages", [])) if prior_snapshot else 0
+
+            max_out_tokens = (
+                settings.llm_voice_max_output_tokens
+                if request.mode == "voice"
+                else settings.llm_max_output_tokens
+            )
 
             try:
-                llm = self._llm_factory()
+                llm = _build_llm(self._llm_factory, max_output_tokens=max_out_tokens)
                 result = await self._graph.ainvoke(
                     {
                         "messages": [HumanMessage(content=request.message)],
@@ -210,12 +446,18 @@ class AgentService:
                         "tools_used": [],
                         "last_tool_payload": None,
                         "fast_path_reply": None,
+                        "tool_cache_hits": 0,
+                        "budget_stats": None,
+                        "iterations": 0,
                     },
                     config={
                         "configurable": {
                             "thread_id": scoped_thread,
                             "llm": llm,
                             "tools": tools,
+                            "cache_suite": self._caches,
+                            "user_id": ctx.user_id,
+                            "organization_id": ctx.organization_id,
                         },
                         "recursion_limit": 12,
                     },
@@ -223,12 +465,22 @@ class AgentService:
             except MCPAuthError:
                 raise
             except Exception as exc:
+                logger.warning(
+                    "LLM execution failed, using degraded MCP fallback user=%s thread=%s error=%s: %s",
+                    ctx.user_id,
+                    public_thread_id,
+                    type(exc).__name__,
+                    exc,
+                )
                 logfire.warn(
                     "bow.agent.llm_fallback",
                     user_id=ctx.user_id,
                     thread_id=public_thread_id,
                     error_type=type(exc).__name__,
                 )
+                set_request_stage("agent.degraded_fallback")
+                if existing_pending:
+                    await self._pending_store.delete(scoped_thread)
                 degraded = await build_degraded_response(
                     ctx=ctx,
                     public_thread_id=public_thread_id,
@@ -237,7 +489,38 @@ class AgentService:
                     user_bearer_token=user_bearer_token,
                     user_message=request.message,
                 )
+                await self._record_turn(scoped_thread, request.message, degraded.reply)
                 self._set_thread_meta(scoped_thread, degraded.status)
+                if session_row:
+                    await self._conv_store.record_turn(
+                        session_id=session_row["id"],
+                        user_text=request.message,
+                        assistant_text=degraded.reply,
+                        spoken_text=degraded.spoken_text,
+                        status=degraded.status,
+                        model=settings.gemini_model,
+                        mode=request.mode,
+                        language=request.language,
+                        request_id=req_id,
+                        intent=intent_info.intent,
+                        sentiment=intent_info.sentiment,
+                        fast_path_used=False,
+                        input_tokens=0,
+                        output_tokens=0,
+                        cached_input_tokens=0,
+                        total_tokens=0,
+                        agent_iterations=0,
+                        tools_used=degraded.tools_used,
+                        latency_ms=round((time.perf_counter() - started) * 1000, 2),
+                        estimated_cost_usd=0.0,
+                        cache_hits={"prompt": prompt_prefix_hit, "retrieval": retrieval_cache_hit, "summary": summary_cache_hit},
+                        budget_snapshot={"summary_tokens": estimate_tokens(rolling_summary)},
+                        ui_card=degraded.ui_card.model_dump(mode="json") if degraded.ui_card else None,
+                        pending_action=None,
+                        active_state_patch={"last_intent": intent_info.intent},
+                        task_succeeded=False,
+                        error_code=type(exc).__name__,
+                    )
                 return degraded
 
             pending_dict = result.get("pending_action")
@@ -253,12 +536,87 @@ class AgentService:
                     settings.gemini_model,
                 )
             else:
+                if existing_pending:
+                    await self._pending_store.delete(scoped_thread)
                 pending_obj = None
                 status_val = "completed"
 
-            reply_text = extract_ai_text(result.get("messages", []))
+            all_msgs = result.get("messages", [])
+            new_turn_msgs = all_msgs[prior_msg_count:] if prior_msg_count < len(all_msgs) else all_msgs
+            reply_text = extract_ai_text(all_msgs)
             ui_card = build_ui_card(result.get("last_tool_payload"), pending_dict)
             tools_used = list(dict.fromkeys(result.get("tools_used", [])))
+            budget_stats = result.get("budget_stats") or {}
+            usage = extract_turn_usage(
+                new_turn_msgs,
+                fallback_input_tokens=int(budget_stats.get("estimated_prompt_tokens") or estimate_tokens(system_prompt + request.message)),
+                fallback_output_text=reply_text,
+                iterations=int(result.get("iterations") or 1),
+            )
+            cache_hits = {
+                "prompt": prompt_prefix_hit,
+                "retrieval": retrieval_cache_hit,
+                "summary": summary_cache_hit,
+                "tool": int(result.get("tool_cache_hits") or 0),
+                "semantic": False,
+            }
+            token_usage = {
+                "input_tokens": usage.input_tokens,
+                "output_tokens": usage.output_tokens,
+                "cached_input_tokens": usage.cached_input_tokens,
+                "total_tokens": usage.total_tokens,
+                "agent_iterations": usage.agent_iterations,
+                "estimated_cost_usd": usage.estimated_cost_usd,
+                "from_provider": usage.from_provider,
+                "cache_hits": cache_hits,
+            }
+            latency_ms = round((time.perf_counter() - started) * 1000, 2)
+
+            if not pending_obj and reply_text:
+                self._caches.set_semantic_reply(
+                    role=ctx.role,
+                    language=request.language,
+                    intent=intent_info.intent,
+                    message=request.message,
+                    payload={
+                        "reply": reply_text,
+                        "ui_card": ui_card.model_dump(mode="json") if ui_card else None,
+                        "tools_used": tools_used,
+                    },
+                )
+
+            if session_row:
+                state_patch: dict[str, Any] = {"last_intent": intent_info.intent}
+                if intent_info.detected_category:
+                    state_patch["category"] = intent_info.detected_category
+                await self._conv_store.record_turn(
+                    session_id=session_row["id"],
+                    user_text=request.message,
+                    assistant_text=reply_text,
+                    spoken_text=format_spoken_text(reply_text),
+                    status=status_val,
+                    model=settings.gemini_model,
+                    mode=request.mode,
+                    language=request.language,
+                    request_id=req_id,
+                    intent=intent_info.intent,
+                    sentiment=intent_info.sentiment,
+                    fast_path_used=False,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                    cached_input_tokens=usage.cached_input_tokens,
+                    total_tokens=usage.total_tokens,
+                    agent_iterations=usage.agent_iterations,
+                    tools_used=tools_used,
+                    latency_ms=latency_ms,
+                    estimated_cost_usd=usage.estimated_cost_usd,
+                    cache_hits=cache_hits,
+                    budget_snapshot={**budget_stats, "summary_tokens": estimate_tokens(rolling_summary)},
+                    ui_card=ui_card.model_dump(mode="json") if ui_card else None,
+                    pending_action=pending_obj.model_dump(mode="json") if pending_obj else None,
+                    active_state_patch=state_patch,
+                    task_succeeded=True,
+                )
 
             self._set_thread_meta(scoped_thread, status_val)
             logfire.info(
@@ -269,7 +627,10 @@ class AgentService:
                 intent=intent_info.intent,
                 sentiment=intent_info.sentiment,
                 tools_used=tools_used,
-                latency_ms=round((time.perf_counter() - started) * 1000, 2),
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+                cached_input_tokens=usage.cached_input_tokens,
+                latency_ms=latency_ms,
             )
             return AgentResponse(
                 thread_id=public_thread_id,
@@ -284,6 +645,7 @@ class AgentService:
                 intent=intent_info.intent,
                 sentiment=intent_info.sentiment,
                 fast_path_used=False,
+                token_usage=token_usage,
             )
 
     async def handle_confirmation(
@@ -295,25 +657,75 @@ class AgentService:
         intent_info: IntentSentimentResult | None = None,
     ) -> AgentResponse:
         """Execute or reject a persisted pending mutating MCP action and update verified memory."""
+        set_request_stage("agent.confirm.lookup")
+        started = time.perf_counter()
         resolved_uid = user_id or str((await mcp_client.fetch_user_profile(user_bearer_token))["id"])
         scoped_thread = f"{resolved_uid}:{request.thread_id}"
+        session_row = await self._conv_store.ensure_session(
+            scoped_thread_id=scoped_thread,
+            user_id=resolved_uid,
+            thread_id=request.thread_id,
+            organization_id=None,
+            mode=request.mode,
+            language="en",
+            model=settings.gemini_model,
+        )
         pending = await self._pending_store.get(scoped_thread)
+        logger.debug(
+            "handle_confirmation user=%s thread=%s action_id=%s decision=%s has_pending=%s",
+            resolved_uid,
+            request.thread_id,
+            request.action_id,
+            request.decision,
+            pending is not None,
+        )
 
         if pending is None or pending.action_id != request.action_id:
             raise MCPToolCallError("No matching pending confirmation action found for this thread")
 
-        await self._pending_store.delete(scoped_thread)
-
         if request.decision == "reject":
+            await self._pending_store.delete(scoped_thread)
             reply = "Okay, I cancelled that action and made no changes."
-            self._thread_meta[scoped_thread] = {"status": "completed", "model": settings.gemini_model}
+            user_note = request.note.strip() or "Reject action"
+            await self._record_turn(scoped_thread, user_note, reply)
+            self._set_thread_meta(scoped_thread, "completed")
+            reject_card = UICard(type="info", title="Action Cancelled", subtitle=pending.summary)
+            if session_row:
+                await self._conv_store.record_turn(
+                    session_id=session_row["id"],
+                    user_text=user_note,
+                    assistant_text=reply,
+                    spoken_text=reply,
+                    status="completed",
+                    model=settings.gemini_model,
+                    mode=request.mode,
+                    language="en",
+                    request_id=get_request_id(),
+                    intent=intent_info.intent if intent_info else "reject",
+                    sentiment=intent_info.sentiment if intent_info else "neutral",
+                    fast_path_used=True,
+                    input_tokens=0,
+                    output_tokens=0,
+                    cached_input_tokens=0,
+                    total_tokens=0,
+                    agent_iterations=0,
+                    tools_used=[],
+                    latency_ms=round((time.perf_counter() - started) * 1000, 2),
+                    estimated_cost_usd=0.0,
+                    cache_hits={"fast_path": True},
+                    budget_snapshot={},
+                    ui_card=reject_card.model_dump(mode="json"),
+                    pending_action=None,
+                    active_state_patch={"last_intent": "reject"},
+                    task_succeeded=True,
+                )
             return AgentResponse(
                 thread_id=request.thread_id,
                 status="completed",
                 mode=request.mode,
                 reply=reply,
                 spoken_text=reply,
-                ui_card=UICard(type="info", title="Action Cancelled", subtitle=pending.summary),
+                ui_card=reject_card,
                 model=settings.gemini_model,
                 intent=intent_info.intent if intent_info else "reject",
                 sentiment=intent_info.sentiment if intent_info else "neutral",
@@ -324,8 +736,21 @@ class AgentService:
         if pending.tool_name == "create_booking" and not args.get("idempotency_key"):
             args["idempotency_key"] = f"bow-{pending.action_id}"
 
-        result = await mcp_client.call_tool(pending.tool_name, args, user_bearer_token)
+        set_request_stage(f"agent.confirm.exec:{pending.tool_name}")
+        try:
+            result = await mcp_client.call_tool(pending.tool_name, args, user_bearer_token)
+        except MCPToolCallError as exc:
+            logger.warning("Confirmation tool error tool=%s error=%s", pending.tool_name, exc)
+            await self._pending_store.delete(scoped_thread)
+            raise
+        except MCPUnavailableError as exc:
+            logger.warning("Confirmation MCP unavailable (pending action preserved for retry) tool=%s error=%s", pending.tool_name, exc)
+            # Preserve the pending action so the user can retry confirmation once MCP recovers.
+            raise
+
+        await self._pending_store.delete(scoped_thread)
         self._context_cache.invalidate(resolved_uid)
+        self._caches.invalidate_user_tools(resolved_uid)
         if isinstance(result, dict):
             await self._memory_store.record_verified_booking(resolved_uid, booking=result)
 
@@ -339,14 +764,47 @@ class AgentService:
         else:
             reply = "Your requested action is complete."
 
-        self._thread_meta[scoped_thread] = {"status": "completed", "model": settings.gemini_model}
+        user_note = request.note.strip() or "Confirm action"
+        await self._record_turn(scoped_thread, user_note, reply)
+        self._set_thread_meta(scoped_thread, "completed")
+        confirm_card = build_ui_card(result, None)
+        if session_row:
+            await self._conv_store.record_turn(
+                session_id=session_row["id"],
+                user_text=user_note,
+                assistant_text=reply,
+                spoken_text=reply,
+                status="completed",
+                model=settings.gemini_model,
+                mode=request.mode,
+                language="en",
+                request_id=get_request_id(),
+                intent=intent_info.intent if intent_info else "confirm",
+                sentiment=intent_info.sentiment if intent_info else "neutral",
+                fast_path_used=True,
+                input_tokens=0,
+                output_tokens=0,
+                cached_input_tokens=0,
+                total_tokens=0,
+                agent_iterations=0,
+                tools_used=[pending.tool_name],
+                latency_ms=round((time.perf_counter() - started) * 1000, 2),
+                estimated_cost_usd=0.0,
+                cache_hits={"fast_path": True},
+                budget_snapshot={},
+                ui_card=confirm_card.model_dump(mode="json") if confirm_card else None,
+                pending_action=None,
+                active_state_patch={"last_intent": "confirm", "last_booking_code": code},
+                task_succeeded=True,
+            )
+        logger.debug("Confirmation succeeded user=%s thread=%s tool=%s code=%s", resolved_uid, request.thread_id, pending.tool_name, code)
         return AgentResponse(
             thread_id=request.thread_id,
             status="completed",
             mode=request.mode,
             reply=reply,
             spoken_text=reply,
-            ui_card=build_ui_card(result, None),
+            ui_card=confirm_card,
             model=settings.gemini_model,
             tools_used=[pending.tool_name],
             intent=intent_info.intent if intent_info else "confirm",

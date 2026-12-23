@@ -22,6 +22,31 @@ def _get_catalog_tables() -> dict[str, Table]:
     return _reflected_tables
 
 
+_TERM_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "plumber": ("plumb", "pipe", "leak", "tap", "drain"),
+    "plumbing": ("plumb", "pipe", "leak", "tap", "drain"),
+    "electrician": ("electric", "wiring", "switch", "fan", "light"),
+    "electrical": ("electric", "wiring", "switch", "fan", "light"),
+    "cleaner": ("clean", "housekeeping"),
+    "cleaning": ("clean", "housekeeping"),
+    "ac": ("ac", "air conditioner", "cooling"),
+    "elderly": ("elder", "senior", "care"),
+}
+
+
+def _term_matches(term: str, haystack: str) -> bool:
+    if term in haystack:
+        return True
+    for candidate in _TERM_SYNONYMS.get(term, ()):
+        if candidate in haystack:
+            return True
+    if len(term) > 4 and term.endswith(("er", "ing")) and term[:-2] in haystack:
+        return True
+    if len(term) > 5 and term.endswith("ing") and term[:-3] in haystack:
+        return True
+    return False
+
+
 def query_services_and_professionals_sync(
     query: str,
     category: str | None = None,
@@ -77,7 +102,7 @@ def query_services_and_professionals_sync(
             }:
                 continue
             haystack = f"{row.name} {row.category} {row.worker_category} {row.description}".casefold()
-            score = sum(1 for term in terms if term in haystack) if terms else 1
+            score = sum(1 for term in terms if _term_matches(term, haystack)) if terms else 1
             if score > 0:
                 matched_services.append((
                     score,
@@ -107,6 +132,7 @@ def query_services_and_professionals_sync(
                 profiles_t.c.skills,
                 profiles_t.c.experience_years,
                 profiles_t.c.availability,
+                profiles_t.c.is_available,
                 profiles_t.c.location,
             )
             .select_from(users_t.join(profiles_t, profiles_t.c.user_id == users_t.c.id))
@@ -128,6 +154,7 @@ def query_services_and_professionals_sync(
                 "skills": row.skills,
                 "experience_years": row.experience_years,
                 "availability": row.availability,
+                "is_available": bool(row.is_available),
                 "location": row.location,
             }
             for row in prof_rows

@@ -2323,11 +2323,18 @@ function SettingsScreen({onLogout}:{onLogout:()=>void}) {
 }
 function Toggle({checked,onChange}:{checked:boolean;onChange:(v:boolean)=>void}) { return <button role="switch" aria-checked={checked} className={`toggle ${checked?'on':''}`} onClick={()=>onChange(!checked)}><span/></button>; }
 type ChatAction = { label: string; path: string };
+type AssistantPendingAction = {
+  action_id: string;
+  tool_name: string;
+  summary: string;
+};
 type AssistantBubble = {
   from: 'you' | 'assistant';
   text: string;
   quickReplies?: string[];
   actions?: ChatAction[];
+  pendingAction?: AssistantPendingAction;
+  threadId?: string;
 };
 
 const QUICK_HELP_OPTIONS = [
@@ -2354,6 +2361,7 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
   const [input, setInput] = useState('');
   const [voiceMode, setVoiceMode] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [threadId, setThreadId] = useState<string | null>(null);
 
   useEffect(() => {
     const previousFocus = document.activeElement as HTMLElement | null;
@@ -2408,17 +2416,29 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
 
     try {
       const response = await api<{
+        thread_id?: string;
+        status?: string;
         reply?: string;
         response?: string;
         message?: string;
         quick_replies?: string[];
         actions?: ChatAction[];
+        pending_action?: AssistantPendingAction | null;
         navigation?: { page?: string } | null;
         ai_used?: boolean;
       }>('/ai/chat', {
         method: 'POST',
-        body: { message: text, history, language: i18n.language.split('-')[0] },
+        body: {
+          message: text,
+          history,
+          language: i18n.language.split('-')[0],
+          mode: voiceMode ? 'voice' : 'text',
+          ...(threadId ? { thread_id: threadId } : {}),
+        },
       });
+      if (response.thread_id) {
+        setThreadId(response.thread_id);
+      }
       const routePaths: Record<string, string> = {
         home: '/',
         services: '/services',
@@ -2438,6 +2458,11 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
       if (page === 'jobs' && user?.role !== 'worker') page = undefined;
       const reply = response.reply || response.response || response.message || tx('I am here to help with your Daily Utility account.');
       const actions = response.actions?.length ? response.actions : undefined;
+      const resolvedThreadId = response.thread_id || threadId || undefined;
+      const pendingAction =
+        response.status === 'awaiting_confirmation' && response.pending_action
+          ? response.pending_action
+          : undefined;
       setMessages((items) => [
         ...items,
         {
@@ -2445,6 +2470,8 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
           text: reply,
           quickReplies: response.quick_replies?.length ? response.quick_replies : undefined,
           actions,
+          pendingAction,
+          threadId: resolvedThreadId,
         },
       ]);
       if (page && routePaths[page]) {
@@ -2484,6 +2511,50 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
       ]);
       toast.error(message);
       return { reply: errReply, actions: errActions, navigated: false };
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmationDecision = async (
+    bubbleIndex: number,
+    pendingAction: AssistantPendingAction,
+    decision: 'approve' | 'reject',
+    bubbleThreadId?: string,
+  ) => {
+    const activeThread = bubbleThreadId || threadId;
+    if (!activeThread || busy) return;
+    setBusy(true);
+    try {
+      const response = await api<{
+        thread_id?: string;
+        reply?: string;
+        actions?: ChatAction[];
+      }>('/agent/confirm', {
+        method: 'POST',
+        body: {
+          thread_id: activeThread,
+          action_id: pendingAction.action_id,
+          decision,
+          mode: voiceMode ? 'voice' : 'text',
+        },
+      });
+      if (response.thread_id) {
+        setThreadId(response.thread_id);
+      }
+      const reply = response.reply || (decision === 'approve' ? tx('Confirmed.') : tx('Cancelled.'));
+      setMessages((items) => [
+        ...items.map((item, idx) => (idx === bubbleIndex ? { ...item, pendingAction: undefined } : item)),
+        {
+          from: 'assistant',
+          text: reply,
+          actions: response.actions?.length ? response.actions : (decision === 'approve' ? [{ label: tx('View bookings'), path: '/bookings' }] : undefined),
+          threadId: response.thread_id || activeThread,
+        },
+      ]);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : tx('Could not complete confirmation. Please try again.');
+      toast.error(message);
     } finally {
       setBusy(false);
     }
@@ -2558,6 +2629,26 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
                       <div className="assistant-bot-stack">
                         <article className="assistant-reply-card">
                           <p>{message.text}</p>
+                          {message.pendingAction && (
+                            <div className="assistant-action-links">
+                              <button
+                                type="button"
+                                className="assistant-action-btn"
+                                disabled={busy}
+                                onClick={() => void handleConfirmationDecision(index, message.pendingAction!, 'approve', message.threadId)}
+                              >
+                                {tx('Confirm')}
+                              </button>
+                              <button
+                                type="button"
+                                className="assistant-action-btn"
+                                disabled={busy}
+                                onClick={() => void handleConfirmationDecision(index, message.pendingAction!, 'reject', message.threadId)}
+                              >
+                                {tx('Cancel')}
+                              </button>
+                            </div>
+                          )}
                           {message.actions && message.actions.length > 0 && (
                             <div className="assistant-action-links">
                               {message.actions.map((action) => (

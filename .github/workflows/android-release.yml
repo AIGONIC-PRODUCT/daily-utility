@@ -59,7 +59,7 @@ jobs:
 
       - name: Build web bundle & sync Capacitor Android
         env:
-          VITE_API_URL: ${{ inputs.api_url || vars.VITE_API_URL || 'http://localhost:8001/api' }}
+          VITE_API_URL: ${{ inputs.api_url || vars.VITE_API_URL || 'http://localhost:8000/api' }}
         run: npm run android:sync
 
       - name: Prepare Android release keystore

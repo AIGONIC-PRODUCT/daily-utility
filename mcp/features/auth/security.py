@@ -8,7 +8,10 @@ from fastmcp.server.dependencies import get_http_headers
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from config.logging_setup import get_logger, set_request_stage
 from config.settings import settings
+
+logger = get_logger("auth")
 
 
 @dataclass(frozen=True)
@@ -134,12 +137,15 @@ class AuthASGIMiddleware:
             key.decode("latin-1").lower(): value.decode("latin-1")
             for key, value in scope.get("headers", [])
         }
+        set_request_stage("auth.verify_headers")
         try:
             principal = authenticate_headers(raw_headers)
         except PermissionError as exc:
+            logger.warning("MCP auth rejected path=%s reason=%s", path, exc)
             response = JSONResponse(status_code=401, content={"detail": str(exc)})
             await response(scope, receive, send)
             return
+        set_request_stage(f"mcp.dispatch:user={principal.user_id}")
 
         reset_tok = _request_principal.set(principal)
         try:

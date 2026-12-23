@@ -20,7 +20,7 @@ from app.db.session import Base, SessionLocal, engine
 from app.models import (
     AdminAuditLog, AgencyBranch, Booking, BookingEvent, BookingItem, BookingLocation,
     BookingMessage, BookingOffer, BookingShareLink, BookingWorkPhoto, ChargeRequest, Complaint,
-    DeviceToken, FavoriteWorker, Invoice, Notification, OtpCode, PaymentOrder, PaymentRefund,
+    DeviceToken, FavoriteWorker, IdempotencyRecord, Invoice, Notification, OtpCode, PaymentOrder, PaymentRefund,
     PaymentWebhookEvent, PlatformSetting, PromotionalCampaign, Review, SavedAddress,
     Service, ServiceCategory, ServiceSubcategory, User, WorkerBankAccount, WorkerDocument,
     WorkerLeave, WorkerPayout, WorkerPortfolioItem, WorkerProfile, WorkerProfileLocation,
@@ -141,7 +141,7 @@ def _users_data(users: list[User], db: Session) -> list[dict]:
     for user in users:
         data = {
             "id": user.id, "name": user.name, "email": user.email, "mobile": user.mobile,
-            "role": user.role, "is_verified": user.is_verified, "created_at": user.created_at,
+            "role": user.role, "organization_id": user.organization_id, "is_verified": user.is_verified, "created_at": user.created_at,
         }
         profile = profiles.get(user.id)
         if profile:
@@ -171,7 +171,7 @@ def _user_data(user: User, db: Session) -> dict:
 
 
 def _token_response(user: User, db: Session, response: Response | None = None) -> dict:
-    token = create_access_token(user.id, user.role)
+    token = create_access_token(user.id, user.role, organization_id=user.organization_id)
     if response is not None:
         response.set_cookie(
             key=AUTH_COOKIE_NAME,
@@ -231,6 +231,8 @@ def _get_booking(db: Session, booking_id: str, user: User | None = None) -> Book
     if not booking:
         booking = db.scalar(select(Booking).where(Booking.code == booking_id))
     if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    if user and user.organization_id and booking.organization_id != user.organization_id:
         raise HTTPException(status_code=404, detail="Booking not found")
     if user and user.role != "agency" and user.id not in {booking.customer_id, booking.worker_id}:
         offer = db.scalar(
@@ -453,6 +455,7 @@ def _bookings_data(db: Session, bookings: list[Booking], include_private: bool =
 
         data = {
             "id": booking.id, "code": booking.code, "customer_id": booking.customer_id,
+            "organization_id": booking.organization_id,
             "customer": customer.name if customer else "", "worker_id": booking.worker_id if (show_worker_card or (viewer is not None and (viewer.role == "agency" or viewer.id == booking.worker_id))) else None,
             "worker": worker.name if show_worker_card else None, "service_id": booking.service_id,
             "worker_verification_status": worker_profile.verification_status if show_worker_card and worker_profile else None,
@@ -500,6 +503,7 @@ def _bookings_data(db: Session, bookings: list[Booking], include_private: bool =
         if not include_private:
             data.pop("customer_id", None)
             data.pop("worker_id", None)
+            data.pop("organization_id", None)
         results.append(data)
     return results
 

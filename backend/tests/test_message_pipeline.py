@@ -248,6 +248,78 @@ class MessagePipelineTests(unittest.TestCase):
         asyncio.run(run())
         self.assertEqual(len(ws1.sent), 1)
 
+    def test_agent_gateway_supports_cookie_auth_and_thread_forwarding(self):
+        from app.core.dependencies import AUTH_COOKIE_NAME
+
+        self.client.cookies.set(AUTH_COOKIE_NAME, self.token_1)
+        try:
+            with patch.object(settings, "bow_url", "http://bow.test"), \
+                 patch("app.endpoint.v1.agent.router._proxy_bow_http", new=AsyncMock(return_value={
+                "thread_id": "thr-cookie-1",
+                "status": "awaiting_confirmation",
+                "mode": "text",
+                "reply": "Please confirm before I proceed.",
+                "spoken_text": "Please confirm before I proceed.",
+                "pending_action": {
+                    "action_id": "act-123",
+                    "tool_name": "create_booking",
+                    "summary": "Create booking for service #1",
+                    "arguments": {"service_id": 1},
+                },
+                "model": "gemini-4-live",
+            })) as mock_proxy:
+                chat_res = self.client.post(
+                    "/api/ai/chat",
+                    json={"message": "book a plumber", "thread_id": "thr-cookie-1", "mode": "voice", "language": "en"},
+                )
+                self.assertEqual(chat_res.status_code, 200, chat_res.text)
+                self.assertEqual(chat_res.json()["thread_id"], "thr-cookie-1")
+                self.assertEqual(chat_res.json()["pending_action"]["action_id"], "act-123")
+                self.assertEqual(mock_proxy.call_args.kwargs["json_body"]["thread_id"], "thr-cookie-1")
+                self.assertEqual(mock_proxy.call_args.kwargs["json_body"]["mode"], "voice")
+
+                confirm_res = self.client.post(
+                    "/api/agent/confirm",
+                    json={"thread_id": "thr-cookie-1", "action_id": "act-123", "decision": "approve", "mode": "text"},
+                )
+                self.assertEqual(confirm_res.status_code, 200, confirm_res.text)
+                thread_res = self.client.get("/api/agent/threads/thr-cookie-1")
+                self.assertEqual(thread_res.status_code, 200, thread_res.text)
+        finally:
+            self.client.cookies.clear()
+
+    def test_booking_location_websocket_accepts_header_and_query_token_and_rejects_invalid(self):
+        with self.TestingSessionLocal() as db:
+            booking = Booking(
+                code="WC-WS-1",
+                customer_id=self.customer.id,
+                service_id=self.service.id,
+                scheduled_at=datetime.now(timezone.utc) + timedelta(hours=2),
+                address="42 Marina Road, Chennai",
+                base_amount=299,
+                status="accepted",
+            )
+            db.add(booking)
+            db.commit()
+            booking_id = booking.id
+
+        # Query token connects cleanly
+        with self.client.websocket_connect(f"/api/ws/bookings/{booking_id}/location?token={self.token_1}") as ws:
+            self.assertIsNotNone(ws)
+
+        # Authorization header connects cleanly without query token
+        with self.client.websocket_connect(
+            f"/api/ws/bookings/{booking_id}/location",
+            headers={"Authorization": f"Bearer {self.token_1}"},
+        ) as ws:
+            self.assertIsNotNone(ws)
+
+        # Other customer is rejected with 1008
+        from starlette.websockets import WebSocketDisconnect
+        with self.assertRaises(WebSocketDisconnect):
+            with self.client.websocket_connect(f"/api/ws/bookings/{booking_id}/location?token={self.token_2}"):
+                pass
+
 
 if __name__ == "__main__":
     unittest.main()

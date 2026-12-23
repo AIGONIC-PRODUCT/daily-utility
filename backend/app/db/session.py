@@ -18,7 +18,15 @@ class Base(DeclarativeBase):
     pass
 
 
-def migrate_existing_schema() -> None:
+def migrate_existing_schema(bind=None) -> None:
+    if bind is not None:
+        _migrate_on_connection(bind)
+        return
+    with engine.begin() as connection:
+        _migrate_on_connection(connection)
+
+
+def _migrate_on_connection(connection) -> None:
     additions = {
         "worker_profiles": {
             "is_available": "BOOLEAN NOT NULL DEFAULT FALSE",
@@ -95,37 +103,36 @@ def migrate_existing_schema() -> None:
         "maintenance_subscriptions",
         "maintenance_reminders",
     )
-    with engine.begin() as connection:
-        inspector = inspect(connection)
-        for obsolete in obsolete_tables:
-            if inspector.has_table(obsolete):
-                connection.execute(text(f'DROP TABLE IF EXISTS "{obsolete}" CASCADE'))
-        for table_name, columns in additions.items():
-            if not inspector.has_table(table_name):
-                continue
-            existing_columns = {column["name"] for column in inspector.get_columns(table_name)}
-            for column_name, definition in columns.items():
-                if column_name not in existing_columns:
-                    col_def = definition.replace("TIMESTAMPTZ", "TIMESTAMP") if settings.database_url.startswith("sqlite") else definition
-                    connection.execute(text(f'ALTER TABLE "{table_name}" ADD COLUMN "{column_name}" {col_def}'))
-            if table_name == "invoices" and not settings.database_url.startswith("sqlite"):
-                col_meta = next((c for c in inspector.get_columns("invoices") if c["name"] == "platform_fee_amount"), None)
-                if col_meta is not None and "INT" not in str(col_meta.get("type", "")).upper():
-                    connection.execute(
-                        text(
-                            'ALTER TABLE "invoices" ALTER COLUMN "platform_fee_amount" '
-                            'TYPE INTEGER USING ROUND(COALESCE("platform_fee_amount", 0))::INTEGER'
-                        )
-                    )
-        if inspector.has_table("users"):
-            user_indexes = {idx.get("name") for idx in inspector.get_indexes("users")}
-            if "uq_users_email_lower" not in user_indexes:
+    inspector = inspect(connection)
+    for obsolete in obsolete_tables:
+        if inspector.has_table(obsolete):
+            connection.execute(text(f'DROP TABLE IF EXISTS "{obsolete}" CASCADE'))
+    for table_name, columns in additions.items():
+        if not inspector.has_table(table_name):
+            continue
+        existing_columns = {column["name"] for column in inspector.get_columns(table_name)}
+        for column_name, definition in columns.items():
+            if column_name not in existing_columns:
+                col_def = definition.replace("TIMESTAMPTZ", "TIMESTAMP") if settings.database_url.startswith("sqlite") else definition
+                connection.execute(text(f'ALTER TABLE "{table_name}" ADD COLUMN "{column_name}" {col_def}'))
+        if table_name == "invoices" and not settings.database_url.startswith("sqlite"):
+            col_meta = next((c for c in inspector.get_columns("invoices") if c["name"] == "platform_fee_amount"), None)
+            if col_meta is not None and "INT" not in str(col_meta.get("type", "")).upper():
                 connection.execute(
                     text(
-                        'CREATE UNIQUE INDEX IF NOT EXISTS "uq_users_email_lower" '
-                        'ON "users" (lower("email")) WHERE "email" IS NOT NULL'
+                        'ALTER TABLE "invoices" ALTER COLUMN "platform_fee_amount" '
+                        'TYPE INTEGER USING ROUND(COALESCE("platform_fee_amount", 0))::INTEGER'
                     )
                 )
+    if inspector.has_table("users"):
+        user_indexes = {idx.get("name") for idx in inspector.get_indexes("users")}
+        if "uq_users_email_lower" not in user_indexes:
+            connection.execute(
+                text(
+                    'CREATE UNIQUE INDEX IF NOT EXISTS "uq_users_email_lower" '
+                    'ON "users" (lower("email")) WHERE "email" IS NOT NULL'
+                )
+            )
 
 
 def get_db():

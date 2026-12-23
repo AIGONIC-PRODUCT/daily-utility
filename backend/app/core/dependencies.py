@@ -1,4 +1,4 @@
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
@@ -23,9 +23,32 @@ def _extract_token(bearer_token: str | None, request: Request | None) -> str:
     return ""
 
 
+def get_auth_token(
+    request: Request,
+    token: str | None = Depends(oauth2_scheme),
+) -> str:
+    resolved_token = _extract_token(token, request)
+    if not resolved_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return resolved_token
+
+
+def get_optional_auth_token(
+    request: Request,
+    token: str | None = Depends(optional_oauth2_scheme),
+) -> str | None:
+    resolved_token = _extract_token(token, request)
+    return resolved_token or None
+
+
 def get_current_user(
     request: Request,
     token: str | None = Depends(oauth2_scheme),
+    x_service_token: str | None = Header(default=None, alias="X-Service-Token"),
     db: Session = Depends(get_db),
 ) -> User:
     resolved_token = _extract_token(token, request)
@@ -35,7 +58,7 @@ def get_current_user(
             detail="Not authenticated",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    payload = decode_access_token(resolved_token)
+    payload = decode_access_token(resolved_token, service_token=x_service_token)
     user = db.get(User, payload["sub"])
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account is unavailable")
@@ -45,12 +68,16 @@ def get_current_user(
 def get_optional_user(
     request: Request,
     token: str | None = Depends(optional_oauth2_scheme),
+    x_service_token: str | None = Header(default=None, alias="X-Service-Token"),
     db: Session = Depends(get_db),
 ) -> User | None:
     resolved_token = _extract_token(token, request)
     if not resolved_token:
         return None
-    payload = decode_access_token(resolved_token)
+    try:
+        payload = decode_access_token(resolved_token, service_token=x_service_token)
+    except HTTPException:
+        return None
     user = db.get(User, payload["sub"])
     if not user or not user.is_active:
         return None

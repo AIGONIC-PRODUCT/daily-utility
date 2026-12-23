@@ -135,15 +135,17 @@ class RequestDebugASGIMiddleware:
             if self.stall_seconds <= 0:
                 return
             await asyncio.sleep(self.stall_seconds)
-            elapsed = round((time.perf_counter() - started) * 1000, 1)
-            self.logger.warning(
-                "STALLED (>%.1fs, elapsed_ms=%.1f) %s %s still running at stage=%s",
-                self.stall_seconds,
-                elapsed,
-                method,
-                path,
-                ctx_state["stage"],
-            )
+            while True:
+                elapsed = round((time.perf_counter() - started) * 1000, 1)
+                self.logger.warning(
+                    "STALLED (>%.1fs, elapsed_ms=%.1f) %s %s still running at stage=%s",
+                    self.stall_seconds,
+                    elapsed,
+                    method,
+                    path,
+                    ctx_state["stage"],
+                )
+                await asyncio.sleep(10.0)
 
         watchdog_task = asyncio.create_task(_watchdog()) if self.stall_seconds > 0 else None
 

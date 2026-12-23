@@ -133,6 +133,16 @@ class BookingCancellationRequest(BaseModel):
     reason: str = Field(min_length=3, max_length=500)
 
 
+class BookingCancelOptionalRequest(BaseModel):
+    reason: str = Field(default="", max_length=500)
+
+
+class BookingUpdate(BaseModel):
+    scheduled_at: datetime | None = None
+    address: str | None = Field(default=None, min_length=4, max_length=1000)
+    instructions: str | None = Field(default=None, max_length=3000)
+
+
 class BookingRescheduleRequest(BaseModel):
     scheduled_at: datetime
     reason: str = Field(min_length=3, max_length=500)
@@ -286,6 +296,24 @@ class AIChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     history: list[ChatMessage] = Field(default_factory=list, max_length=20)
     language: Literal["en", "ta", "hi"] = "en"
+    thread_id: str | None = Field(default=None, max_length=120)
+    mode: Literal["text", "voice"] = "text"
+
+
+class AgentChatGatewayRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    thread_id: str | None = Field(default=None, max_length=120)
+    mode: Literal["text", "voice"] = "text"
+    location: str | None = Field(default=None, max_length=240)
+    language: Literal["en", "ta", "hi"] = "en"
+
+
+class AgentConfirmGatewayRequest(BaseModel):
+    thread_id: str = Field(min_length=1, max_length=120)
+    action_id: str = Field(min_length=1, max_length=120)
+    decision: Literal["approve", "reject"]
+    mode: Literal["text", "voice"] = "text"
+    note: str = Field(default="", max_length=500)
 
 
 class AISearchRequest(BaseModel):

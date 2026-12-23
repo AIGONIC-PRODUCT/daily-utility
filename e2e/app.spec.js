@@ -7,6 +7,14 @@ test.beforeEach(async ({ page }) => {
     { id: 2, name: 'Pipe & Faucet Fix', category: 'Plumbing', worker_category: 'Plumbing', description: 'Leak checks and faucet repairs.', base_price: 39, duration: '1–2 hrs', rating: 4.8, review_count: 186 },
   ] }));
   await page.route('**/api/auth/me', async (route) => route.fulfill({ status: 401, json: { detail: 'Not signed in' } }));
+  await page.route('**/api/notifications', async (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/addresses', async (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/profile/worker-location', async (route) => route.fulfill({ json: { latitude: null, longitude: null } }));
+  await page.route('**/api/agency/workers', async (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/bookings/*/review', async (route) => route.fulfill({ json: null }));
+  await page.route('**/api/bookings/*/messages', async (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/bookings/*/messages/read', async (route) => route.fulfill({ json: { unread_count: 0 } }));
+  await page.route('**/api/worker/payouts**', async (route) => route.fulfill({ json: { summary: null, payouts: [] } }));
   await page.route('**/api/worker/dashboard', async (route) => route.fulfill({ json: {
     jobs: [],
     is_available: false,
@@ -400,6 +408,7 @@ test('support assistant passes the selected language to its API', async ({ page 
     role: 'customer',
     email: 'customer@example.test',
   } }));
+  await page.route('**/api/notifications', async (route) => route.fulfill({ json: [] }));
   await page.route('**/api/ai/chat', async (route) => {
     chatPayload = route.request().postDataJSON();
     await route.fulfill({ json: { reply: 'உதவி பதில்', ai_used: true } });
@@ -2835,4 +2844,83 @@ test('Language, Theme, and Profile controls are removed from all top headers acr
     await page.goto(path);
     await assertCleanTopHeader();
   }
+});
+
+test('support assistant preserves thread_id across turns and supports pending booking confirmation', async ({ page }) => {
+  const chatPayloads = [];
+  let confirmCalls = 0;
+  await page.addInitScript(() => localStorage.setItem('worker-connect.access-token', 'test-token'));
+  await page.route('**/api/auth/me', async (route) => route.fulfill({ json: {
+    id: 'customer-1',
+    name: 'Test Customer',
+    role: 'customer',
+    email: 'customer@example.test',
+  } }));
+  await page.route('**/api/notifications', async (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/categories', async (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/campaigns', async (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/bookings*', async (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/ai/chat', async (route) => {
+    const body = route.request().postDataJSON();
+    chatPayloads.push(body);
+    if (chatPayloads.length === 1) {
+      return route.fulfill({ json: {
+        thread_id: 'thr-e2e-1',
+        status: 'completed',
+        reply: 'Which service would you like to book?',
+        ai_used: true,
+      } });
+    }
+    return route.fulfill({ json: {
+      thread_id: 'thr-e2e-1',
+      status: 'awaiting_confirmation',
+      reply: 'Please confirm before I proceed: Create booking for Pipe fix.',
+      pending_action: {
+        action_id: 'act-e2e-1',
+        tool_name: 'create_booking',
+        summary: 'Create booking for Pipe fix',
+      },
+      ai_used: true,
+    } });
+  });
+  await page.route('**/api/agent/confirm', async (route) => {
+    confirmCalls += 1;
+    const body = route.request().postDataJSON();
+    expect(body).toMatchObject({
+      thread_id: 'thr-e2e-1',
+      action_id: 'act-e2e-1',
+      decision: 'approve',
+    });
+    if (confirmCalls === 1) {
+      return route.fulfill({ status: 503, json: { detail: 'MCP temporarily unavailable' } });
+    }
+    return route.fulfill({ json: {
+      thread_id: 'thr-e2e-1',
+      status: 'completed',
+      reply: 'Your booking WC-261222-E2E is confirmed.',
+    } });
+  });
+
+  await page.goto('/');
+  await page.locator('.support-fab').click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+
+  await page.getByLabel('Ask anything').fill('Hello');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page.getByText('Which service would you like to book?')).toBeVisible();
+  expect(chatPayloads[0].thread_id).toBeUndefined();
+
+  await page.getByLabel('Ask anything').fill('Book pipe fix tomorrow');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page.getByText('Please confirm before I proceed: Create booking for Pipe fix.')).toBeVisible();
+  expect(chatPayloads[1].thread_id).toBe('thr-e2e-1');
+
+  // First click hits 503 -> pending action Confirm button remains available for retry
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirm', exact: true }).click();
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Confirm', exact: true })).toBeVisible();
+
+  // Retry succeeds -> booking confirmed
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirm', exact: true }).click();
+  await expect(page.getByText('Your booking WC-261222-E2E is confirmed.')).toBeVisible();
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Confirm', exact: true })).toHaveCount(0);
 });

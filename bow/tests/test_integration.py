@@ -171,7 +171,7 @@ async def run_all_tests() -> None:
         # Start Backend on test port pointing at test BOW port
         backend_proc = start_process(
             BACKEND_DIR,
-            [str(BACKEND_DIR / ".venv/bin/uvicorn"), "app.main:app", "--host", "127.0.0.1", "--port", str(BACKEND_PORT)],
+            [str(BACKEND_DIR / ".venv/bin/python"), "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(BACKEND_PORT)],
             {"LOGFIRE_SEND_TO_LOGFIRE": "false", "BOW_URL": BOW_URL},
         )
         wait_for_http(f"{BACKEND_URL}/api/health")
@@ -179,7 +179,7 @@ async def run_all_tests() -> None:
         # Start BOW while MCP is DOWN first -> test graceful startup & degradation
         bow_proc = start_process(
             BOW_DIR,
-            [str(BOW_DIR / ".venv/bin/uvicorn"), "main:app", "--host", "127.0.0.1", "--port", str(BOW_PORT)],
+            [str(BOW_DIR / ".venv/bin/python"), "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(BOW_PORT)],
             {
                 "BACKEND_URL": BACKEND_URL,
                 "MCP_SERVER_URL": MCP_URL,
@@ -211,7 +211,7 @@ async def run_all_tests() -> None:
         # Start MCP server on test port
         mcp_proc = start_process(
             MCP_DIR,
-            [str(MCP_DIR / ".venv/bin/uvicorn"), "main:app", "--host", "127.0.0.1", "--port", str(MCP_PORT)],
+            [str(MCP_DIR / ".venv/bin/python"), "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(MCP_PORT)],
             {
                 "BACKEND_URL": BACKEND_URL,
                 "MCP_HOST": "127.0.0.1",
@@ -374,7 +374,7 @@ async def run_all_tests() -> None:
         stop_process(mcp_proc)
         mcp_proc = start_process(
             MCP_DIR,
-            [str(MCP_DIR / ".venv/bin/uvicorn"), "main:app", "--host", "127.0.0.1", "--port", str(MCP_PORT)],
+            [str(MCP_DIR / ".venv/bin/python"), "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(MCP_PORT)],
             {
                 "BACKEND_URL": BACKEND_URL,
                 "MCP_HOST": "127.0.0.1",
@@ -444,6 +444,25 @@ async def run_all_tests() -> None:
             timeout=10.0,
         )
         assert gw_thread.status_code == 200 and gw_thread.json()["message_count"] >= 2, gw_thread.text
+
+        gw_sessions = httpx.get(
+            f"{BACKEND_URL}/api/agent/sessions",
+            headers={"Authorization": f"Bearer {token_a}"},
+            timeout=10.0,
+        )
+        assert gw_sessions.status_code == 200 and any(s["thread_id"] == gw_tid for s in gw_sessions.json()["sessions"]), gw_sessions.text
+        gw_msgs = httpx.get(
+            f"{BACKEND_URL}/api/agent/sessions/{gw_tid}/messages",
+            headers={"Authorization": f"Bearer {token_a}"},
+            timeout=10.0,
+        )
+        assert gw_msgs.status_code == 200 and len(gw_msgs.json()["messages"]) >= 2, gw_msgs.text
+        gw_metrics = httpx.get(
+            f"{BACKEND_URL}/api/agent/metrics",
+            headers={"Authorization": f"Bearer {token_a}"},
+            timeout=10.0,
+        )
+        assert gw_metrics.status_code == 200 and gw_metrics.json()["executions"] >= 1, gw_metrics.text
 
         async with websockets.connect(f"ws://127.0.0.1:{BACKEND_PORT}/api/ws/agent") as ws:
             import json as _json
@@ -524,6 +543,7 @@ async def run_all_tests() -> None:
                 db.execute(text("DELETE FROM booking_events WHERE booking_id = ANY(:ids)"), {"ids": created_booking_ids})
                 db.execute(text("DELETE FROM notifications WHERE booking_id = ANY(:ids)"), {"ids": created_booking_ids})
                 db.execute(text("DELETE FROM bookings WHERE id = ANY(:ids)"), {"ids": created_booking_ids})
+            db.execute(text("DELETE FROM conversation_session WHERE user_id = ANY(:uids)"), {"uids": test_user_ids})
             db.execute(text("DELETE FROM checkpoint_writes WHERE thread_id LIKE 'test-user-%'"))
             db.execute(text("DELETE FROM checkpoint_blobs WHERE thread_id LIKE 'test-user-%'"))
             db.execute(text("DELETE FROM checkpoints WHERE thread_id LIKE 'test-user-%'"))

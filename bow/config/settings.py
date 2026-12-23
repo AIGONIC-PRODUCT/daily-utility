@@ -13,6 +13,27 @@ class Settings(BaseSettings):
     # LLM / Gemini
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
+    llm_timeout_seconds: float = 22.0
+    llm_max_output_tokens: int = 380
+    llm_voice_max_output_tokens: int = 160
+
+    # Token Budgeting, Summarization & Caching
+    token_budget_max_input: int = 3500
+    token_budget_system_tokens: int = 650
+    token_budget_summary_tokens: int = 320
+    token_budget_history_tokens: int = 1600
+    token_budget_context_tokens: int = 650
+    token_budget_tool_result_max_chars: int = 1200
+    summary_trigger_messages: int = 8
+    sliding_window_keep_messages: int = 6
+    summary_use_llm: bool = True
+    cache_tool_ttl_seconds: float = 45.0
+    cache_retrieval_ttl_seconds: float = 120.0
+    cache_semantic_ttl_seconds: float = 180.0
+    cache_summary_ttl_seconds: float = 300.0
+    llm_input_cost_per_1m_usd: float = 0.15
+    llm_cached_input_cost_per_1m_usd: float = 0.0375
+    llm_output_cost_per_1m_usd: float = 0.60
 
     # LangSmith / LangChain Tracing
     langchain_tracing_v2: bool = False
@@ -48,6 +69,12 @@ class Settings(BaseSettings):
     logfire_token: str = ""
     logfire_service_name: str = "Aigonic-daily-utility"
     logfire_service_version: str = "1.0.0"
+
+    # Debug Logging
+    debug_log_enabled: bool = True
+    log_level: str = "DEBUG"
+    debug_log_file: str = str(BOW_DIR / "logs" / "bow_debug.log")
+    stall_warn_seconds: float = 5.0
 
     model_config = SettingsConfigDict(
         env_file=str(BOW_DIR / ".env"),

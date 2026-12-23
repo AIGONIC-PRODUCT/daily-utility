@@ -97,6 +97,7 @@ class HelpChatbotTests(unittest.TestCase):
         token_a = create_access_token(self.customer_a.id, "customer")
         with patch("app.endpoint.v1.ai.router.settings.ai_base_url", ""), \
              patch("app.endpoint.v1.ai.router.settings.ai_model", ""), \
+             patch("app.endpoint.v1.ai.router.settings.bow_url", ""), \
              patch("app.ai.settings.ai_base_url", ""), \
              patch("app.ai.settings.ai_model", ""):
             with TestClient(app) as client:

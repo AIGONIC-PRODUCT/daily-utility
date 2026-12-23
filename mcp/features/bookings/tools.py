@@ -6,9 +6,12 @@ import anyio
 import logfire
 from fastmcp import FastMCP
 
+from config.logging_setup import get_logger, set_request_stage
 from features.auth import require_authenticated_principal
 from features.backend_proxy import backend_request
 from features.catalog import query_services_and_professionals_sync
+
+logger = get_logger("bookings.tools")
 
 
 def register_booking_tools(mcp: FastMCP) -> None:
@@ -19,6 +22,8 @@ def register_booking_tools(mcp: FastMCP) -> None:
         """List saved addresses for the authenticated customer."""
         started = time.perf_counter()
         principal = require_authenticated_principal()
+        set_request_stage("tool:get_user_addresses")
+        logger.debug("Tool get_user_addresses start user=%s", principal.user_id)
         with logfire.span("mcp.tool.get_user_addresses", user_id=principal.user_id):
             data = await backend_request("GET", "/api/addresses", principal)
             logfire.info(
@@ -38,6 +43,8 @@ def register_booking_tools(mcp: FastMCP) -> None:
         """Fetch matching services, approved professionals, and saved addresses concurrently."""
         started = time.perf_counter()
         principal = require_authenticated_principal()
+        set_request_stage("tool:plan_booking_context")
+        logger.debug("Tool plan_booking_context start user=%s query=%r", principal.user_id, query)
         with logfire.span("mcp.tool.plan_booking_context", user_id=principal.user_id):
             catalog_task = anyio.to_thread.run_sync(
                 query_services_and_professionals_sync, query, None, location, limit
@@ -65,6 +72,8 @@ def register_booking_tools(mcp: FastMCP) -> None:
         """List bookings belonging to the authenticated user (and organization)."""
         started = time.perf_counter()
         principal = require_authenticated_principal()
+        set_request_stage("tool:list_my_bookings")
+        logger.debug("Tool list_my_bookings start user=%s status_filter=%s", principal.user_id, status_filter)
         with logfire.span("mcp.tool.list_my_bookings", user_id=principal.user_id):
             bookings = await backend_request("GET", "/api/bookings", principal)
             if status_filter:
@@ -84,6 +93,8 @@ def register_booking_tools(mcp: FastMCP) -> None:
         """Get details for a booking accessible to the authenticated user."""
         started = time.perf_counter()
         principal = require_authenticated_principal()
+        set_request_stage("tool:get_booking_details")
+        logger.debug("Tool get_booking_details start user=%s booking_id=%s", principal.user_id, booking_id)
         with logfire.span("mcp.tool.get_booking_details", user_id=principal.user_id):
             data = await backend_request("GET", f"/api/bookings/{booking_id}", principal)
             logfire.info(
@@ -106,6 +117,8 @@ def register_booking_tools(mcp: FastMCP) -> None:
         """Create a booking for the authenticated customer via Backend API."""
         started = time.perf_counter()
         principal = require_authenticated_principal()
+        set_request_stage("tool:create_booking")
+        logger.debug("Tool create_booking start user=%s service_id=%s", principal.user_id, service_id)
         with logfire.span("mcp.tool.create_booking", user_id=principal.user_id):
             data = await backend_request(
                 "POST",
@@ -138,6 +151,8 @@ def register_booking_tools(mcp: FastMCP) -> None:
         """Update a pending or assigned booking owned by the authenticated customer."""
         started = time.perf_counter()
         principal = require_authenticated_principal()
+        set_request_stage("tool:update_booking")
+        logger.debug("Tool update_booking start user=%s booking_id=%s", principal.user_id, booking_id)
         body: dict[str, Any] = {}
         if scheduled_at is not None:
             body["scheduled_at"] = scheduled_at
@@ -162,6 +177,8 @@ def register_booking_tools(mcp: FastMCP) -> None:
         """Cancel an eligible booking owned by the authenticated user."""
         started = time.perf_counter()
         principal = require_authenticated_principal()
+        set_request_stage("tool:cancel_booking")
+        logger.debug("Tool cancel_booking start user=%s booking_id=%s", principal.user_id, booking_id)
         with logfire.span("mcp.tool.cancel_booking", user_id=principal.user_id):
             data = await backend_request(
                 "POST",

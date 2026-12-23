@@ -1,5 +1,8 @@
-from fastapi import APIRouter
+from uuid import uuid4
+from fastapi import APIRouter, Request
 from app.ai import _catalog, _service_dict, support_reply
+from app.core.dependencies import get_optional_auth_token
+from app.endpoint.v1.agent.router import try_proxy_bow_chat
 from app.endpoint.v1.shared import *
 from app.endpoint.v1.shared import _score_matching_workers
 from app.schemas import AIPriceEstimateRequest
@@ -101,7 +104,36 @@ def _user_chat_context(db: Session, user: User | None) -> dict | None:
 
 
 @router.post(f"{settings.api_prefix}/ai/chat")
-def ai_chat(payload: AIChatRequest, db: Session = Depends(get_db), user: User | None = Depends(get_optional_user)):
+async def ai_chat(
+    payload: AIChatRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_optional_user),
+    token: str | None = Depends(get_optional_auth_token),
+):
+    if user and token:
+        trace_headers = {
+            k: request.headers.get(k, "")
+            for k in ("x-request-id", "traceparent", "tracestate")
+            if request.headers.get(k)
+        }
+        if "x-request-id" not in trace_headers:
+            trace_headers["x-request-id"] = uuid4().hex[:12]
+        bow_payload: dict = {
+            "message": payload.message,
+            "mode": payload.mode,
+            "language": payload.language,
+        }
+        if payload.thread_id:
+            bow_payload["thread_id"] = payload.thread_id
+        bow_res = await try_proxy_bow_chat(bow_payload, user, token, trace_headers)
+        if bow_res is not None:
+            return {
+                **bow_res,
+                "ai_used": bow_res.get("status") != "degraded",
+                "workflow": "bow_agent",
+            }
+
     context = _user_chat_context(db, user)
     history = [item.model_dump() for item in payload.history]
     if settings.ai_enabled:
@@ -109,5 +141,11 @@ def ai_chat(payload: AIChatRequest, db: Session = Depends(get_db), user: User | 
             **(context or {}),
             "service_catalog": [_service_dict(item) for item in _catalog(db)],
         }
-        return invoke_support_graph(payload.message, history, enriched, payload.language)
+        try:
+            return invoke_support_graph(payload.message, history, enriched, payload.language)
+        except Exception:
+            fallback = support_reply(db, payload.message, history, context, payload.language)
+            fallback["ai_used"] = False
+            fallback["reply"] = f"The AI assistant is temporarily unavailable right now. {fallback.get('reply', '')}".strip()
+            return fallback
     return support_reply(db, payload.message, history, context, payload.language)

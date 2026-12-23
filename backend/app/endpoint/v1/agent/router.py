@@ -2,16 +2,19 @@ import asyncio
 import json
 from typing import Any
 from urllib.parse import urlparse, urlunparse
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 import httpx
 import websockets
 from websockets.exceptions import ConnectionClosed
 
+from sqlalchemy.orm import Session
+
 from app.core.config import settings
-from app.core.dependencies import get_current_user, oauth2_scheme
+from app.core.dependencies import AUTH_COOKIE_NAME, get_auth_token, get_current_user
 from app.core.security import create_backend_to_bow_service_token, create_mcp_token, decode_access_token
-from app.db.session import SessionLocal
+from app.db.session import get_db
 from app.models import User
 from app.schemas import AgentChatGatewayRequest, AgentConfirmGatewayRequest
 
@@ -22,10 +25,12 @@ def _trace_headers_from_request(request: Request | None) -> dict[str, str]:
     if request is None:
         return {}
     headers: dict[str, str] = {}
-    for key in ("traceparent", "tracestate"):
+    for key in ("x-request-id", "traceparent", "tracestate"):
         val = request.headers.get(key)
         if val:
             headers[key] = val
+    if "x-request-id" not in headers:
+        headers["x-request-id"] = uuid4().hex[:12]
     return headers
 
 
@@ -111,7 +116,7 @@ async def agent_chat_gateway(
     payload: AgentChatGatewayRequest,
     request: Request,
     user: User = Depends(get_current_user),
-    token: str = Depends(oauth2_scheme),
+    token: str = Depends(get_auth_token),
 ):
     return await _proxy_bow_http(
         "POST",
@@ -128,7 +133,7 @@ async def agent_confirm_gateway(
     payload: AgentConfirmGatewayRequest,
     request: Request,
     user: User = Depends(get_current_user),
-    token: str = Depends(oauth2_scheme),
+    token: str = Depends(get_auth_token),
 ):
     return await _proxy_bow_http(
         "POST",
@@ -145,11 +150,60 @@ async def agent_thread_gateway(
     thread_id: str,
     request: Request,
     user: User = Depends(get_current_user),
-    token: str = Depends(oauth2_scheme),
+    token: str = Depends(get_auth_token),
 ):
     return await _proxy_bow_http(
         "GET",
         f"/agent/threads/{thread_id}",
+        user,
+        token,
+        trace_headers=_trace_headers_from_request(request),
+    )
+
+
+@router.get(f"{settings.api_prefix}/agent/sessions")
+async def agent_sessions_gateway(
+    request: Request,
+    limit: int = 20,
+    user: User = Depends(get_current_user),
+    token: str = Depends(get_auth_token),
+):
+    return await _proxy_bow_http(
+        "GET",
+        f"/agent/sessions?limit={max(1, min(limit, 100))}",
+        user,
+        token,
+        trace_headers=_trace_headers_from_request(request),
+    )
+
+
+@router.get(f"{settings.api_prefix}/agent/sessions/{{thread_id}}/messages")
+async def agent_session_messages_gateway(
+    thread_id: str,
+    request: Request,
+    user: User = Depends(get_current_user),
+    token: str = Depends(get_auth_token),
+):
+    return await _proxy_bow_http(
+        "GET",
+        f"/agent/sessions/{thread_id}/messages",
+        user,
+        token,
+        trace_headers=_trace_headers_from_request(request),
+    )
+
+
+@router.get(f"{settings.api_prefix}/agent/metrics")
+async def agent_metrics_gateway(
+    request: Request,
+    scope: str = "self",
+    user: User = Depends(get_current_user),
+    token: str = Depends(get_auth_token),
+):
+    safe_scope = "all" if scope == "all" else "self"
+    return await _proxy_bow_http(
+        "GET",
+        f"/agent/metrics?scope={safe_scope}",
         user,
         token,
         trace_headers=_trace_headers_from_request(request),
@@ -163,18 +217,17 @@ def _bow_ws_url() -> str:
     return urlunparse((scheme, parsed.netloc, f"{base_path}/agent/ws", "", "", ""))
 
 
-def _load_active_user(token: str) -> User:
+def _load_active_user(token: str, db: Session) -> User:
     payload = decode_access_token(token)
-    with SessionLocal() as db:
-        user = db.get(User, payload["sub"])
-        if not user or not user.is_active:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account is unavailable")
-        db.expunge(user)
-        return user
+    user = db.get(User, payload["sub"])
+    if not user or not user.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account is unavailable")
+    db.expunge(user)
+    return user
 
 
 @router.websocket(f"{settings.api_prefix}/ws/agent")
-async def agent_websocket_gateway(websocket: WebSocket):
+async def agent_websocket_gateway(websocket: WebSocket, db: Session = Depends(get_db)):
     """Authenticated WebSocket gateway relaying voice/text frames to BOW /agent/ws."""
     await websocket.accept()
 
@@ -184,6 +237,10 @@ async def agent_websocket_gateway(websocket: WebSocket):
         if auth_header and auth_header.lower().startswith("bearer ")
         else ""
     )
+    if not resolved_token:
+        cookie_token = (websocket.cookies.get(AUTH_COOKIE_NAME) or "").strip()
+        if cookie_token and cookie_token.lower() not in {"null", "undefined"}:
+            resolved_token = cookie_token
     need_auth_ack = False
 
     try:
@@ -207,11 +264,13 @@ async def agent_websocket_gateway(websocket: WebSocket):
             need_auth_ack = True
 
         try:
-            user = _load_active_user(resolved_token)
+            user = _load_active_user(resolved_token, db)
         except HTTPException as exc:
             await websocket.send_json({"type": "error", "code": exc.status_code, "detail": exc.detail})
             await websocket.close(code=1008)
             return
+        finally:
+            db.close()
 
         if not settings.bow_url or not settings.service_auth_secret:
             await websocket.send_json({"type": "error", "code": 503, "detail": "BOW agent service is not configured"})
@@ -220,9 +279,11 @@ async def agent_websocket_gateway(websocket: WebSocket):
 
         trace_headers = {
             k: websocket.headers.get(k, "")
-            for k in ("traceparent", "tracestate")
+            for k in ("x-request-id", "traceparent", "tracestate")
             if websocket.headers.get(k)
         }
+        if "x-request-id" not in trace_headers:
+            trace_headers["x-request-id"] = uuid4().hex[:12]
         bow_headers = _build_bow_headers(user, resolved_token, trace_headers)
 
         try:

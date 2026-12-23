@@ -31,7 +31,7 @@ class BookingSocketHub:
 
     async def publish(self, booking_id: str, message: dict) -> None:
         stale: list[WebSocket] = []
-        for websocket in self.connections.get(booking_id, set()):
+        for websocket in list(self.connections.get(booking_id, ())):
             try:
                 await websocket.send_json(message)
             except Exception:
@@ -39,7 +39,7 @@ class BookingSocketHub:
         for websocket in stale:
             self.disconnect(booking_id, websocket)
 
-        public_sockets = self.public_connections.get(booking_id, set())
+        public_sockets = list(self.public_connections.get(booking_id, ()))
         if not public_sockets:
             return
         public_message = dict(message)

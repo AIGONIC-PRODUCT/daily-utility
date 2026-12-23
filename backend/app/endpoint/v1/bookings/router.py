@@ -1,10 +1,14 @@
-from fastapi import APIRouter, BackgroundTasks, Body, File, Form, Response, UploadFile
-from fastapi.responses import StreamingResponse
+import hashlib
+import json
+from fastapi import APIRouter, BackgroundTasks, Body, File, Form, Header, Response, UploadFile
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, StreamingResponse
 import hmac
 import re
 from secrets import token_urlsafe
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.ai import classify_complaint
+from app.core.dependencies import AUTH_COOKIE_NAME
 from app.endpoint.v1.shared import *
 from app.endpoint.v1.shared import (
     _aware, _booking_billing_totals, _booking_data, _bookings_data, _duration_minutes,
@@ -12,7 +16,8 @@ from app.endpoint.v1.shared import (
     _notify_agency, _offer_booking_to_workers,
 )
 from app.schemas import (
-    BatchBookingCreate, BookingMessageCreate, BookingShareRequest, ComplaintCreate,
+    BatchBookingCreate, BookingCancelOptionalRequest, BookingMessageCreate,
+    BookingShareRequest, BookingUpdate, ComplaintCreate,
     NoShowReportRequest, OtpVerificationPayload,
 )
 
@@ -77,6 +82,7 @@ def _create_single_booking(
     booking = Booking(
         code=code,
         customer_id=user.id,
+        organization_id=user.organization_id,
         service_id=service.id,
         scheduled_at=scheduled_at,
         booking_type=booking_type,
@@ -128,7 +134,43 @@ def _create_single_booking(
 
 
 @router.post(f"{settings.api_prefix}/bookings", status_code=201)
-def create_booking(payload: BookingCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), user: User = Depends(require_roles("customer"))):
+def create_booking(
+    payload: BookingCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("customer")),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+):
+    raw_idem = idempotency_key.strip()[:128] if isinstance(idempotency_key, str) and idempotency_key.strip() else None
+    request_hash = ""
+    if raw_idem:
+        canonical = json.dumps(
+            {
+                "service_id": payload.service_id,
+                "booking_type": payload.booking_type,
+                "scheduled_at": payload.scheduled_at.isoformat() if payload.scheduled_at else None,
+                "address": payload.address.strip(),
+                "latitude": payload.latitude,
+                "longitude": payload.longitude,
+                "instructions": payload.instructions,
+                "preferred_worker_id": payload.preferred_worker_id,
+                "items": [{"service_id": i.service_id, "quantity": i.quantity} for i in payload.items],
+            },
+            sort_keys=True,
+        )
+        request_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        existing_idem = db.scalar(
+            select(IdempotencyRecord).where(
+                IdempotencyRecord.user_id == user.id,
+                IdempotencyRecord.endpoint == "POST:/api/bookings",
+                IdempotencyRecord.idempotency_key == raw_idem,
+            )
+        )
+        if existing_idem:
+            if existing_idem.request_hash != request_hash:
+                raise HTTPException(status_code=409, detail="Idempotency-Key was reused with different booking details")
+            return JSONResponse(status_code=existing_idem.status_code, content=existing_idem.response_payload)
+
     service = db.get(Service, payload.service_id)
     if not service or not service.active:
         raise HTTPException(status_code=404, detail="Service not found")
@@ -165,9 +207,37 @@ def create_booking(payload: BookingCreate, background_tasks: BackgroundTasks, db
         preferred_worker_id=payload.preferred_worker_id,
         items=line_items,
     )
-    db.commit()
+    response_data = _booking_data(db, booking, viewer=user)
+    if raw_idem:
+        db.add(
+            IdempotencyRecord(
+                user_id=user.id,
+                endpoint="POST:/api/bookings",
+                idempotency_key=raw_idem,
+                request_hash=request_hash,
+                status_code=201,
+                response_payload=jsonable_encoder(response_data),
+            )
+        )
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if raw_idem:
+            winner = db.scalar(
+                select(IdempotencyRecord).where(
+                    IdempotencyRecord.user_id == user.id,
+                    IdempotencyRecord.endpoint == "POST:/api/bookings",
+                    IdempotencyRecord.idempotency_key == raw_idem,
+                )
+            )
+            if winner:
+                if winner.request_hash != request_hash:
+                    raise HTTPException(status_code=409, detail="Idempotency-Key was reused with different booking details")
+                return JSONResponse(status_code=winner.status_code, content=winner.response_payload)
+        raise
     background_tasks.add_task(booking_sockets.publish, booking.id, {"type": "booking_update"})
-    return _booking_data(db, booking, viewer=user)
+    return response_data
 
 
 @router.post(f"{settings.api_prefix}/bookings/batch", status_code=201)
@@ -219,6 +289,8 @@ def create_batch_booking(payload: BatchBookingCreate, background_tasks: Backgrou
 @router.get(f"{settings.api_prefix}/bookings")
 def list_bookings(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     query = select(Booking).order_by(Booking.created_at.desc())
+    if user.organization_id:
+        query = query.where(Booking.organization_id == user.organization_id)
     if user.role == "customer":
         query = query.where(Booking.customer_id == user.id)
     elif user.role == "worker":
@@ -239,6 +311,44 @@ def get_booking(booking_id: str, db: Session = Depends(get_db), user: User = Dep
     return _booking_data(db, _get_booking(db, booking_id, user), viewer=user)
 
 
+@router.patch(f"{settings.api_prefix}/bookings/{{booking_id}}")
+def update_booking(
+    booking_id: str,
+    payload: BookingUpdate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("customer", "agency")),
+):
+    booking = db.scalar(
+        select(Booking).where(or_(Booking.id == booking_id, Booking.code == booking_id)).with_for_update()
+    )
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    if user.organization_id and booking.organization_id != user.organization_id:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    if user.role == "customer" and booking.customer_id != user.id:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    if booking.status not in {"pending", "assigned"}:
+        raise HTTPException(status_code=409, detail="Only pending or assigned bookings can be updated")
+
+    fields = payload.model_fields_set
+    if "scheduled_at" in fields and payload.scheduled_at is not None:
+        scheduled_at = _aware(payload.scheduled_at)
+        if scheduled_at <= now_utc():
+            raise HTTPException(status_code=422, detail="Choose a future date and time")
+        booking.scheduled_at = scheduled_at
+        booking.booking_type = "scheduled"
+    if "address" in fields and payload.address is not None:
+        booking.address = payload.address.strip()
+    if "instructions" in fields and payload.instructions is not None:
+        booking.instructions = payload.instructions
+
+    _event(db, booking, user, "updated", booking.status, booking.status, "Booking details updated")
+    db.commit()
+    background_tasks.add_task(booking_sockets.publish, booking.id, {"type": "booking_update"})
+    return _booking_data(db, booking, viewer=user)
+
+
 @router.post(f"{settings.api_prefix}/bookings/{{booking_id}}/reassign")
 def reassign_booking(booking_id: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     booking = db.scalar(select(Booking).where(or_(Booking.id == booking_id, Booking.code == booking_id)).with_for_update())
@@ -257,7 +367,7 @@ def reassign_booking(booking_id: str, background_tasks: BackgroundTasks, db: Ses
 @router.post(f"{settings.api_prefix}/bookings/{{booking_id}}/assign")
 def assign_booking(booking_id: str, payload: AssignmentRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db), agency: User = Depends(require_roles("agency"))):
     booking = db.scalar(select(Booking).where(or_(Booking.id == booking_id, Booking.code == booking_id)).with_for_update())
-    if not booking:
+    if not booking or (agency.organization_id and booking.organization_id != agency.organization_id):
         raise HTTPException(status_code=404, detail="Booking not found")
     if booking.status != "pending" or booking.worker_id:
         raise HTTPException(status_code=409, detail="Booking is no longer available for assignment")
@@ -290,7 +400,7 @@ def assign_booking(booking_id: str, payload: AssignmentRequest, background_tasks
 @router.post(f"{settings.api_prefix}/bookings/{{booking_id}}/accept")
 def accept_booking(booking_id: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db), worker: User = Depends(require_roles("worker"))):
     booking = db.scalar(select(Booking).where(or_(Booking.id == booking_id, Booking.code == booking_id)).with_for_update())
-    if not booking:
+    if not booking or (worker.organization_id and booking.organization_id != worker.organization_id):
         raise HTTPException(status_code=404, detail="Booking not found")
     offer = db.scalar(
         select(BookingOffer).where(
@@ -374,6 +484,59 @@ def reject_booking(booking_id: str, db: Session = Depends(get_db), worker: User 
 
 
 @router.post(f"{settings.api_prefix}/bookings/{{booking_id}}/cancel")
+def cancel_booking_route(
+    booking_id: str,
+    background_tasks: BackgroundTasks,
+    payload: BookingCancelOptionalRequest | None = Body(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    if user.role == "worker":
+        return cancel_accepted_booking(booking_id, background_tasks, db, user)
+    if user.role not in {"customer", "agency"}:
+        raise HTTPException(status_code=403, detail="You do not have access to this operation")
+
+    booking = db.scalar(
+        select(Booking).where(or_(Booking.id == booking_id, Booking.code == booking_id)).with_for_update()
+    )
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    if user.organization_id and booking.organization_id != user.organization_id:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    if user.role == "customer" and booking.customer_id != user.id:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    if booking.status not in {"pending", "assigned", "accepted"}:
+        raise HTTPException(status_code=409, detail="A booking can only be cancelled before the professional starts travelling")
+
+    previous_status = booking.status
+    offers = db.scalars(select(BookingOffer).where(BookingOffer.booking_id == booking.id)).all()
+    offered_worker_ids = {offer.worker_id for offer in offers}
+    if booking.worker_id:
+        offered_worker_ids.add(booking.worker_id)
+    for offer in offers:
+        if offer.status == "pending":
+            offer.status = "withdrawn"
+        elif offer.status == "accepted":
+            offer.status = "cancelled"
+    if offered_worker_ids:
+        db.query(Notification).filter(
+            Notification.booking_id == booking.id,
+            Notification.user_id.in_(offered_worker_ids),
+            Notification.kind == "job_request",
+        ).delete(synchronize_session=False)
+
+    reason = (payload.reason.strip() if payload and payload.reason else "") or "Cancelled"
+    booking.status = "cancelled"
+    db.query(BookingLocation).filter(BookingLocation.booking_id == booking.id).delete(synchronize_session=False)
+    _event(db, booking, user, "customer_cancelled" if user.role == "customer" else "cancelled", previous_status, "cancelled", reason)
+    if booking.worker_id:
+        _notify(db, booking.worker_id, "Booking cancelled", f"Booking {booking.code} was cancelled.", "booking", booking.id)
+    db.commit()
+    background_tasks.add_task(booking_sockets.publish, booking.id, {"type": "booking_update"})
+    background_tasks.add_task(booking_sockets.publish, booking.id, {"type": "location", "data": None})
+    return _booking_data(db, booking, viewer=user)
+
+
 def cancel_accepted_booking(booking_id: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db), worker: User = Depends(require_roles("worker"))):
     booking = db.scalar(select(Booking).where(or_(Booking.id == booking_id, Booking.code == booking_id)).with_for_update())
     if not booking or booking.worker_id != worker.id:
@@ -793,21 +956,38 @@ async def stop_location_sharing(booking_id: str, db: Session = Depends(get_db), 
 
 
 @router.websocket(f"{settings.api_prefix}/ws/bookings/{{booking_id}}/location")
-async def booking_location_socket(websocket: WebSocket, booking_id: str, token: str):
-    db = SessionLocal()
+async def booking_location_socket(websocket: WebSocket, booking_id: str, token: str | None = None, db: Session = Depends(get_db)):
     resolved_booking_id = booking_id
     try:
-        payload = decode_access_token(token)
+        resolved_token = (token or "").strip()
+        if not resolved_token:
+            auth_header = websocket.headers.get("authorization")
+            if auth_header and auth_header.lower().startswith("bearer "):
+                resolved_token = auth_header[7:].strip()
+        if not resolved_token:
+            cookie_token = (websocket.cookies.get(AUTH_COOKIE_NAME) or "").strip()
+            if cookie_token and cookie_token.lower() not in {"null", "undefined"}:
+                resolved_token = cookie_token
+        if not resolved_token:
+            await websocket.close(code=1008)
+            return
+        payload = decode_access_token(resolved_token)
         user = db.get(User, payload["sub"])
         booking = db.get(Booking, booking_id) or db.scalar(select(Booking).where(Booking.code == booking_id))
-        if not user or not booking or user.role != "agency" and user.id not in {booking.customer_id, booking.worker_id}:
+        if not user or not user.is_active or not booking or (user.organization_id and booking.organization_id != user.organization_id) or (user.role != "agency" and user.id not in {booking.customer_id, booking.worker_id}):
             await websocket.close(code=1008)
             return
         resolved_booking_id = booking.id
-        await booking_sockets.connect(booking.id, websocket)
         current = db.get(BookingLocation, booking.id)
-        if current and booking.status in {"accepted", "on_the_way", "arrived", "in_progress"}:
-            await websocket.send_json({"type": "location", "data": _location_payload(booking, current)})
+        initial_loc = (
+            _location_payload(booking, current)
+            if current and booking.status in {"accepted", "on_the_way", "arrived", "in_progress"}
+            else None
+        )
+        db.close()
+        await booking_sockets.connect(booking.id, websocket)
+        if initial_loc is not None:
+            await websocket.send_json({"type": "location", "data": initial_loc})
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
@@ -816,7 +996,6 @@ async def booking_location_socket(websocket: WebSocket, booking_id: str, token: 
         await websocket.close(code=1008)
     finally:
         booking_sockets.disconnect(resolved_booking_id, websocket)
-        db.close()
 
 
 @router.post(f"{settings.api_prefix}/bookings/{{booking_id}}/work-photos", status_code=201)
@@ -1277,10 +1456,16 @@ async def public_booking_tracking_socket(websocket: WebSocket, share_token: str,
             await websocket.close(code=1008)
             return
         resolved_booking_id = booking.id
-        await booking_sockets.connect(booking.id, websocket, public=True)
         current = db.get(BookingLocation, booking.id)
-        if current and booking.status in ACTIVE_TRACKING_STATUSES:
-            await websocket.send_json({"type": "location", "data": {k: v for k, v in _location_payload(booking, current).items() if k != "booking_id"}})
+        initial_loc = (
+            {k: v for k, v in _location_payload(booking, current).items() if k != "booking_id"}
+            if current and booking.status in ACTIVE_TRACKING_STATUSES
+            else None
+        )
+        db.close()
+        await booking_sockets.connect(booking.id, websocket, public=True)
+        if initial_loc is not None:
+            await websocket.send_json({"type": "location", "data": initial_loc})
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:

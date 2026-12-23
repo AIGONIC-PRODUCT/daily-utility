@@ -27,6 +27,39 @@ def set_request_stage(stage: str) -> None:
         ctx["stage"] = stage
 
 
+def bind_turn_context(req_id: str | None = None, stage: str = "turn.enter"):
+    """Bind a per-turn request context (useful for background WebSocket turn tasks)."""
+    state = {"req_id": (req_id or uuid4().hex[:12]), "stage": stage}
+    return _request_ctx.set(state), state
+
+
+def reset_turn_context(token: Any) -> None:
+    _request_ctx.reset(token)
+
+
+async def run_stall_watchdog(
+    logger: logging.Logger,
+    label: str,
+    started: float,
+    ctx_state: dict[str, str],
+    stall_seconds: float,
+) -> None:
+    """Emit periodic STALLED warnings while an operation remains in flight past stall_seconds."""
+    if stall_seconds <= 0:
+        return
+    await asyncio.sleep(stall_seconds)
+    while True:
+        elapsed = round((time.perf_counter() - started) * 1000, 1)
+        logger.warning(
+            "STALLED (>%.1fs, elapsed_ms=%.1f) %s still running at stage=%s",
+            stall_seconds,
+            elapsed,
+            label,
+            ctx_state["stage"],
+        )
+        await asyncio.sleep(10.0)
+
+
 class _RequestContextFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         ctx = _request_ctx.get()
@@ -133,17 +166,12 @@ class RequestDebugASGIMiddleware:
             self.logger.debug("IN  %s %s", method, path)
 
         async def _watchdog() -> None:
-            if self.stall_seconds <= 0 or scope_type == "websocket":
-                return
-            await asyncio.sleep(self.stall_seconds)
-            elapsed = round((time.perf_counter() - started) * 1000, 1)
-            self.logger.warning(
-                "STALLED (>%.1fs, elapsed_ms=%.1f) %s %s still running at stage=%s",
+            await run_stall_watchdog(
+                self.logger,
+                f"{method} {path}",
+                started,
+                ctx_state,
                 self.stall_seconds,
-                elapsed,
-                method,
-                path,
-                ctx_state["stage"],
             )
 
         watchdog_task = asyncio.create_task(_watchdog()) if (self.stall_seconds > 0 and scope_type == "http") else None

@@ -21,6 +21,7 @@ from app.endpoint.v1.shared import (
     _user_data,
     _validate_uploaded_file,
 )
+from app.core.security import create_mcp_token
 from app.schemas import _normalize_email
 
 router = APIRouter()
@@ -387,3 +388,20 @@ def auth_logout(response: Response):
 @router.get(f"{settings.api_prefix}/auth/me")
 def auth_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return _user_data(user, db)
+
+
+@router.post(f"{settings.api_prefix}/auth/mcp-token")
+def issue_mcp_token(user: User = Depends(get_current_user)):
+    """Exchange a valid Backend user JWT for a short-lived delegated MCP JWT."""
+    token = create_mcp_token(
+        user.id,
+        user.role,
+        organization_id=user.organization_id,
+        name=user.name,
+        is_verified=user.is_verified,
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in_seconds": settings.mcp_token_expire_seconds,
+    }

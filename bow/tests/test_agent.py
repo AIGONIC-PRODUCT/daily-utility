@@ -165,7 +165,10 @@ async def run_agent_tests() -> None:
 
     with SessionLocal() as db:
         plumbing_id = db.execute(
-            text("SELECT id FROM services WHERE active = true AND lower(name) LIKE '%plumb%' LIMIT 1")
+            text(
+                "SELECT id FROM services WHERE active = true "
+                "AND (lower(name) LIKE '%plumb%' OR lower(category) LIKE '%plumb%') LIMIT 1"
+            )
         ).scalar()
         assert plumbing_id is not None, "Expected active Plumbing service in DB"
 
@@ -199,14 +202,14 @@ async def run_agent_tests() -> None:
     try:
         backend_proc = start_process(
             BACKEND_DIR,
-            [str(BACKEND_DIR / ".venv/bin/uvicorn"), "app.main:app", "--host", "127.0.0.1", "--port", str(BACKEND_PORT)],
+            [str(BACKEND_DIR / ".venv/bin/python"), "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(BACKEND_PORT)],
             {"LOGFIRE_SEND_TO_LOGFIRE": "false"},
         )
         wait_for_http(f"{BACKEND_URL}/api/health")
 
         mcp_proc = start_process(
             MCP_DIR,
-            [str(MCP_DIR / ".venv/bin/uvicorn"), "main:app", "--host", "127.0.0.1", "--port", str(MCP_PORT)],
+            [str(MCP_DIR / ".venv/bin/python"), "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(MCP_PORT)],
             {"BACKEND_URL": BACKEND_URL, "MCP_HOST": "127.0.0.1", "MCP_PORT": str(MCP_PORT), "LOGFIRE_SEND_TO_LOGFIRE": "false"},
         )
         wait_for_http(MCP_HEALTH_URL)
@@ -358,6 +361,7 @@ async def run_agent_tests() -> None:
                 db.execute(text("DELETE FROM checkpoint_writes WHERE thread_id = ANY(:tids)"), {"tids": scoped_threads})
                 db.execute(text("DELETE FROM checkpoint_blobs WHERE thread_id = ANY(:tids)"), {"tids": scoped_threads})
                 db.execute(text("DELETE FROM checkpoints WHERE thread_id = ANY(:tids)"), {"tids": scoped_threads})
+            db.execute(text("DELETE FROM conversation_session WHERE user_id = ANY(:uids)"), {"uids": [uid_a, uid_b]})
             db.execute(text("DELETE FROM agent_user_memories WHERE user_id = ANY(:uids)"), {"uids": [uid_a, uid_b]})
             db.execute(text("DELETE FROM agent_pending_actions WHERE user_id = ANY(:uids)"), {"uids": [uid_a, uid_b]})
             db.execute(text("DELETE FROM idempotency_records WHERE user_id = ANY(:uids)"), {"uids": [uid_a, uid_b]})

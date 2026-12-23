@@ -17,6 +17,15 @@ class Settings(BaseSettings):
     jwt_secret: str = "change-this-development-secret-before-deployment"
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = 60 * 24
+    jwt_issuer: str = "aigonic-backend"
+    api_jwt_audience: str = "aigonic-api"
+    mcp_jwt_audience: str = "aigonic-mcp"
+    bow_jwt_audience: str = "aigonic-bow"
+    mcp_token_expire_seconds: int = 300
+    service_auth_secret: str = ""
+    bow_url: str = "http://127.0.0.1:8002"
+    bow_connect_timeout_seconds: float = 3.0
+    bow_request_timeout_seconds: float = 45.0
     otp_dev_mode: bool = True
     otp_expire_minutes: int = 5
     otp_resend_cooldown_seconds: int = 45

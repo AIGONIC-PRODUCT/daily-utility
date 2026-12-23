@@ -1,3 +1,5 @@
+import asyncio
+import time
 from typing import Any
 
 import httpx
@@ -5,16 +7,25 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_http_headers
 from opentelemetry.propagate import inject
 
+from config.logging_setup import get_logger, get_request_id, set_request_stage
 from config.settings import settings
 from features.auth import AuthenticatedPrincipal, create_mcp_to_backend_service_token
 
+logger = get_logger("backend_proxy")
+
 _backend_client: httpx.AsyncClient | None = None
+_backend_client_loop: asyncio.AbstractEventLoop | None = None
 
 
 def get_backend_client() -> httpx.AsyncClient:
-    """Return a shared, pooled async HTTPX client for Backend API calls."""
-    global _backend_client
-    if _backend_client is None or _backend_client.is_closed:
+    """Return a shared, loop-safe pooled async HTTPX client for Backend API calls."""
+    global _backend_client, _backend_client_loop
+    current_loop = asyncio.get_running_loop()
+    if (
+        _backend_client is None
+        or _backend_client.is_closed
+        or _backend_client_loop is not current_loop
+    ):
         timeout = httpx.Timeout(
             timeout=settings.backend_timeout_seconds,
             connect=settings.backend_connect_timeout_seconds,
@@ -25,15 +36,18 @@ def get_backend_client() -> httpx.AsyncClient:
             timeout=timeout,
             limits=limits,
         )
+        _backend_client_loop = current_loop
     return _backend_client
 
 
 async def close_backend_client() -> None:
     """Gracefully close the pooled HTTPX client on shutdown."""
-    global _backend_client
+    global _backend_client, _backend_client_loop
     if _backend_client is not None and not _backend_client.is_closed:
-        await _backend_client.aclose()
+        if _backend_client_loop is asyncio.get_running_loop():
+            await _backend_client.aclose()
         _backend_client = None
+        _backend_client_loop = None
 
 
 def build_backend_headers(
@@ -58,6 +72,10 @@ def build_backend_headers(
         headers["Authorization"] = f"Bearer {principal.raw_token}"
         headers["X-Service-Token"] = create_mcp_to_backend_service_token()
 
+    req_id = get_request_id()
+    if req_id and req_id != "-":
+        headers["X-Request-ID"] = req_id
+
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key.strip()[:128]
 
@@ -75,20 +93,56 @@ async def backend_request(
     """Execute an authenticated Backend HTTP call over the shared pooled client."""
     client = get_backend_client()
     headers = build_backend_headers(principal, idempotency_key=idempotency_key)
+    set_request_stage(f"backend_request:{method} {path}")
+    started = time.perf_counter()
+    logger.debug(
+        "Backend request start %s %s base_url=%s user=%s",
+        method,
+        path,
+        settings.backend_url,
+        principal.user_id,
+    )
     try:
         response = await client.request(method, path, headers=headers, json=json_body)
     except httpx.TimeoutException as exc:
+        logger.error(
+            "Backend request TIMED OUT %s %s base_url=%s elapsed_ms=%.2f error=%s",
+            method,
+            path,
+            settings.backend_url,
+            (time.perf_counter() - started) * 1000,
+            type(exc).__name__,
+        )
         raise ToolError("Backend request timed out; please retry safely.") from exc
     except httpx.HTTPError as exc:
+        logger.error(
+            "Backend request UNREACHABLE %s %s base_url=%s elapsed_ms=%.2f error=%s: %s",
+            method,
+            path,
+            settings.backend_url,
+            (time.perf_counter() - started) * 1000,
+            type(exc).__name__,
+            exc,
+        )
         raise ToolError(f"Backend service unavailable: {type(exc).__name__}") from exc
 
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
     if response.status_code >= 400:
         try:
             detail = response.json().get("detail")
         except ValueError:
             detail = None
+        logger.warning(
+            "Backend rejected %s %s status=%s detail=%s elapsed_ms=%.2f",
+            method,
+            path,
+            response.status_code,
+            detail,
+            elapsed_ms,
+        )
         raise ToolError(detail or f"Backend rejected request ({response.status_code})")
 
+    logger.debug("Backend request done %s %s status=%s elapsed_ms=%.2f", method, path, response.status_code, elapsed_ms)
     if response.status_code == 204 or not response.content:
         return {"status": "ok"}
     return response.json()

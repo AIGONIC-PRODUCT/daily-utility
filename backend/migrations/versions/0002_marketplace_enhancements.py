@@ -14,7 +14,7 @@ depends_on = None
 def upgrade() -> None:
     bind = op.get_bind()
     Base.metadata.create_all(bind=bind)
-    migrate_existing_schema()
+    migrate_existing_schema(bind)
 
 
 def downgrade() -> None:

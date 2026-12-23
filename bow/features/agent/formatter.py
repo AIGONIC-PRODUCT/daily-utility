@@ -101,9 +101,10 @@ async def build_degraded_response(
             services = (catalog or {}).get("services") or []
             if services:
                 top = services[0]
+                base_price = float(top.get("base_price") or 0)
                 reply = (
                     f"{prefix}the AI model is temporarily unavailable, but I found "
-                    f"{top['name']} starting at INR {top['base_price']:.0f}. "
+                    f"{top['name']} starting at INR {base_price:.0f}. "
                     "Please select a service card or try again shortly."
                 )
                 return AgentResponse(

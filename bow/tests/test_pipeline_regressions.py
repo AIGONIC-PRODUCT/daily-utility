@@ -264,6 +264,7 @@ async def run_regressions() -> None:
     finally:
         bow_settings.service_auth_secret = orig_secret
         with SessionLocal() as db:
+            db.execute(text("DELETE FROM conversation_session WHERE user_id = :uid"), {"uid": uid})
             db.execute(text("DELETE FROM agent_user_memories WHERE user_id = :uid"), {"uid": uid})
             db.execute(text("DELETE FROM agent_pending_actions WHERE user_id = :uid"), {"uid": uid})
             if created_threads:

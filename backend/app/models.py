@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.session import Base
@@ -18,6 +18,7 @@ class User(Base):
     email: Mapped[str | None] = mapped_column(String(254), unique=True, index=True)
     mobile: Mapped[str] = mapped_column(String(24), unique=True, index=True, nullable=False)
     role: Mapped[str] = mapped_column(String(20), index=True, nullable=False)
+    organization_id: Mapped[str | None] = mapped_column(String(64), index=True)
     password_hash: Mapped[str | None] = mapped_column(String(255))
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -259,6 +260,7 @@ class Booking(Base):
     payment_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     payment_confirmed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     status: Mapped[str] = mapped_column(String(24), default="pending", index=True, nullable=False)
+    organization_id: Mapped[str | None] = mapped_column(String(64), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False)
 
@@ -476,3 +478,126 @@ class PlatformSetting(Base):
     key: Mapped[str] = mapped_column(String(80), primary_key=True)
     value: Mapped[str] = mapped_column(String(240), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False)
+
+
+class AgentPendingAction(Base):
+    __tablename__ = "agent_pending_actions"
+    scoped_thread_id: Mapped[str] = mapped_column(String(180), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
+    thread_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    action_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    arguments: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    last_status: Mapped[str] = mapped_column(String(32), default="awaiting_confirmation", nullable=False)
+    last_model: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False)
+
+
+class AgentUserMemory(Base):
+    __tablename__ = "agent_user_memories"
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    preferred_category: Mapped[str | None] = mapped_column(String(100))
+    preferred_address: Mapped[str | None] = mapped_column(Text)
+    last_booking_code: Mapped[str | None] = mapped_column(String(32))
+    preferences: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False)
+
+
+class IdempotencyRecord(Base):
+    __tablename__ = "idempotency_records"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
+    endpoint: Mapped[str] = mapped_column(String(120), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    response_payload: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    __table_args__ = (UniqueConstraint("user_id", "endpoint", "idempotency_key", name="uq_idempotency_user_endpoint_key"),)
+
+
+class ConversationSession(Base):
+    __tablename__ = "conversation_session"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    scoped_thread_id: Mapped[str] = mapped_column(String(180), unique=True, index=True, nullable=False)
+    user_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
+    thread_id: Mapped[str] = mapped_column(String(120), index=True, nullable=False)
+    organization_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    mode: Mapped[str] = mapped_column(String(16), default="text", nullable=False)
+    language: Mapped[str] = mapped_column(String(8), default="en", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", index=True, nullable=False)
+    rolling_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    summary_through_seq: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    summary_token_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    summary_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    active_state: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    message_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_cached_input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_tool_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_iterations: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    estimated_cost_usd: Mapped[float] = mapped_column(Numeric(12, 6), default=0, nullable=False)
+    last_model: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (Index("ix_conversation_session_user_updated", "user_id", "updated_at"),)
+
+
+class ConversationMessage(Base):
+    __tablename__ = "message"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("conversation_session.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    role: Mapped[str] = mapped_column(String(24), index=True, nullable=False)
+    content: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    spoken_text: Mapped[str | None] = mapped_column(Text)
+    tool_name: Mapped[str | None] = mapped_column(String(120))
+    tool_call_id: Mapped[str | None] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(32), default="completed", nullable=False)
+    token_estimate: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_summarized: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
+    is_pruned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("session_id", "seq", name="uq_message_session_seq"),
+        Index("ix_message_session_summarized_seq", "session_id", "is_summarized", "seq"),
+    )
+
+
+class MessageMetadata(Base):
+    __tablename__ = "message_metadata"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    message_id: Mapped[str] = mapped_column(
+        ForeignKey("message.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("conversation_session.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    request_id: Mapped[str] = mapped_column(String(64), default="", index=True, nullable=False)
+    model: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    intent: Mapped[str] = mapped_column(String(48), default="general", index=True, nullable=False)
+    sentiment: Mapped[str] = mapped_column(String(24), default="neutral", nullable=False)
+    fast_path_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    cached_input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    agent_iterations: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tool_call_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tools_used: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    latency_ms: Mapped[float] = mapped_column(Numeric(10, 2), default=0, nullable=False)
+    estimated_cost_usd: Mapped[float] = mapped_column(Numeric(12, 6), default=0, nullable=False)
+    cache_hits: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    budget_snapshot: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    ui_card: Mapped[dict | None] = mapped_column(JSON)
+    pending_action: Mapped[dict | None] = mapped_column(JSON)
+    task_succeeded: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    __table_args__ = (Index("ix_message_metadata_session_created", "session_id", "created_at"),)
