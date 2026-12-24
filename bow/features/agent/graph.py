@@ -64,9 +64,15 @@ def _summarize_pending_action(tool_name: str, args: dict[str, Any]) -> str:
             f"{args.get('address')} scheduled for {args.get('scheduled_at')}"
         )
     if tool_name == "update_booking":
-        return f"Update booking {args.get('booking_id')}"
+        changes = ", ".join(
+            f"{k}={args[k]}"
+            for k in ("scheduled_at", "address", "instructions")
+            if args.get(k) is not None
+        )
+        return f"Update booking {args.get('booking_id')}" + (f" ({changes})" if changes else "")
     if tool_name == "cancel_booking":
-        return f"Cancel booking {args.get('booking_id')}"
+        reason = str(args.get("reason") or "").strip()
+        return f"Cancel booking {args.get('booking_id')}" + (f" (reason: {reason})" if reason else "")
     if tool_name == "reschedule_booking":
         return f"Reschedule booking {args.get('booking_id')} to {args.get('scheduled_at')}"
     if tool_name == "decide_additional_charge":

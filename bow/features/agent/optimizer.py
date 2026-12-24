@@ -73,12 +73,12 @@ _KNOWLEDGE_CHUNKS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     (
         "booking_workflow",
         ("book", "booking", "schedule", "appointment", "plumber", "electrician", "ac", "clean", "elder"),
-        "Booking flow: gather service, date/time (ISO-8601), and address; confirm via gate before creating.",
+        "Booking flow: gather service, ISO-8601 date/time, and address, then call create_booking immediately; the confirmation gate prompts the user automatically.",
     ),
     (
         "cancellation_reschedule",
         ("cancel", "reschedule", "change", "update", "delay", "late"),
-        "Changes/Cancellation: only pending/assigned/accepted bookings can be rescheduled or cancelled with optional reason.",
+        "Changes/Cancellation: for pending/assigned/accepted bookings, call update_booking, reschedule_booking, or cancel_booking immediately once parameters are known; the confirmation gate handles user approval.",
     ),
     (
         "pricing_payments",

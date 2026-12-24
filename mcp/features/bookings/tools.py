@@ -114,7 +114,7 @@ def register_booking_tools(mcp: FastMCP) -> None:
         set_request_stage("tool:get_booking_details")
         logger.debug("Tool get_booking_details start user=%s booking_id=%s", principal.user_id, booking_id)
         with logfire.span("mcp.tool.get_booking_details", user_id=principal.user_id):
-            data = await backend_request("GET", f"/api/bookings/{booking_id}", principal)
+            data = await backend_request("GET", f"/api/bookings/{_safe_id(booking_id)}", principal)
             logfire.info(
                 "mcp.tool.completed",
                 tool="get_booking_details",
@@ -180,7 +180,7 @@ def register_booking_tools(mcp: FastMCP) -> None:
             body["instructions"] = instructions
 
         with logfire.span("mcp.tool.update_booking", user_id=principal.user_id):
-            data = await backend_request("PATCH", f"/api/bookings/{booking_id}", principal, json_body=body)
+            data = await backend_request("PATCH", f"/api/bookings/{_safe_id(booking_id)}", principal, json_body=body)
             logfire.info(
                 "mcp.tool.completed",
                 tool="update_booking",

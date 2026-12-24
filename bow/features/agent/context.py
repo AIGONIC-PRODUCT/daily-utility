@@ -278,15 +278,15 @@ _COMMON_TOOL_SPECS: dict[str, tuple[str, type[BaseModel]]] = {
         _BookingIdInput,
     ),
     "create_booking": (
-        "Create a new service booking. Requires user confirmation before execution.",
+        "Create a new service booking. Call this tool immediately once service_id, scheduled_at, and address are known; the system's confirmation gate automatically asks the user to confirm.",
         _CreateBookingInput,
     ),
     "update_booking": (
-        "Reschedule or update address/instructions on a pending or assigned booking. Requires user confirmation.",
+        "Update scheduled_at, address, or instructions on a pending or assigned booking. Call this tool immediately once booking_id and the fields to change are known; the system's confirmation gate automatically asks the user to confirm.",
         _UpdateBookingInput,
     ),
     "cancel_booking": (
-        "Cancel an eligible booking. Requires user confirmation.",
+        "Cancel an eligible booking. Call this tool immediately once booking_id is known; the system's confirmation gate automatically asks the user to confirm.",
         _CancelBookingInput,
     ),
     "get_my_jobs": (
@@ -294,11 +294,11 @@ _COMMON_TOOL_SPECS: dict[str, tuple[str, type[BaseModel]]] = {
         _GetMyJobsInput,
     ),
     "accept_job": (
-        "Accept a pending offer or assigned booking for the worker. Requires user confirmation.",
+        "Accept a pending offer or assigned booking for the worker. Call immediately when booking_id is known; the confirmation gate handles approval.",
         _BookingIdInput,
     ),
     "reject_job": (
-        "Decline a pending offer or newly assigned booking for the worker. Requires user confirmation.",
+        "Decline a pending offer or newly assigned booking for the worker. Call immediately when booking_id is known; the confirmation gate handles approval.",
         _BookingIdInput,
     ),
     "update_job_status": (
@@ -330,7 +330,7 @@ _COMMON_TOOL_SPECS: dict[str, tuple[str, type[BaseModel]]] = {
         _BookingIdInput,
     ),
     "reschedule_booking": (
-        "Request a new date/time for an eligible pending or assigned booking. Requires user confirmation.",
+        "Reschedule an eligible pending or assigned booking to a new future ISO-8601 date/time with a reason. Call immediately once parameters are known; the confirmation gate handles approval.",
         _RescheduleBookingInput,
     ),
     "set_worker_availability": (
@@ -346,7 +346,7 @@ _COMMON_TOOL_SPECS: dict[str, tuple[str, type[BaseModel]]] = {
         _RequestAdditionalChargeInput,
     ),
     "decide_additional_charge": (
-        "Approve or reject a worker's extra-charge request as the customer. Requires confirmation.",
+        "Approve or reject a worker's extra-charge request as the customer. Call immediately when charge_id and decision are known; the confirmation gate handles approval.",
         _DecideAdditionalChargeInput,
     ),
     "add_work_photo": (
@@ -457,9 +457,9 @@ _CUSTOMER_STATIC_RULES = (
     "Rules:\n"
     "- Never fabricate prices, workers, locations, invoices, or bookings; rely strictly on tools/context.\n"
     "- Reuse context/summary facts before calling read tools again; avoid duplicate tool calls.\n"
-    "- Call `plan_booking_context` first when booking; ask one short question for missing service, ISO-8601 time, or address.\n"
+    "- Call `plan_booking_context` first when booking if service_id or address is unknown; ask one short question for missing service, ISO-8601 time, or address.\n"
     "- Use `get_booking_status`, `get_worker_location`, `decide_additional_charge`, `get_work_photos`, `get_payment_status`, `get_invoice`, `review_worker`, and message tools across the booking lifecycle.\n"
-    "- Mutating actions (`create_booking`, `update_booking`, `reschedule_booking`, `cancel_booking`, `decide_additional_charge`) require confirmation.\n"
+    "- IMPORTANT: Never ask for confirmation in plain text before calling a mutating tool (`create_booking`, `update_booking`, `reschedule_booking`, `cancel_booking`, `decide_additional_charge`). As soon as the required parameters are known, CALL the tool immediately—the system's confirmation gate automatically pauses and asks the user to confirm.\n"
     "- Never request passwords, OTPs, or card details."
 )
 
@@ -468,7 +468,7 @@ _WORKER_STATIC_RULES = (
     "Rules:\n"
     "- Never fabricate jobs, OTP verification, earnings, or customer details; rely strictly on tools/context.\n"
     "- Reuse context/summary facts before calling `get_my_jobs` or `get_booking_details` again.\n"
-    "- Toggle online/offline with `set_worker_availability`; `accept_job`/`reject_job` require confirmation.\n"
+    "- Toggle online/offline with `set_worker_availability`. Never ask for confirmation in plain text before calling `accept_job` or `reject_job`; call the tool immediately so the confirmation gate stages it.\n"
     "- Advance statuses via `update_job_status` (`on_the_way -> arrived -> in_progress` with Arrival OTP) and finish via `complete_job` with the 4-digit Completion OTP.\n"
     "- Use `request_additional_charge`, `add_work_photo`/`get_work_photos`, booking messages, and `get_earnings_summary` during/after jobs."
 )

@@ -231,9 +231,21 @@ def classify_intent_and_sentiment(
             detected_category=category,
         )
 
-    if re.search(r"\b(cancel|abort)\b", cleaned) and "booking" in cleaned:
+    if re.search(r"\b(cancel|abort)\b", cleaned) and re.search(r"\b(bookings?|wc-)\b", cleaned):
         return IntentSentimentResult(
             intent="booking_cancel",
+            sentiment=sentiment,
+            fast_path=False,
+            needs_full_context=True,
+            detected_category=category,
+        )
+
+    if re.search(r"\b(update|change|modify|edit|reschedule)\b", cleaned) and re.search(
+        r"\b(bookings?|appointment|address|time|schedule|instructions?|wc-)\b",
+        cleaned,
+    ):
+        return IntentSentimentResult(
+            intent="booking_status",
             sentiment=sentiment,
             fast_path=False,
             needs_full_context=True,

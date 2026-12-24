@@ -170,11 +170,14 @@ class GeminiLiveChatModel:
 
     def _build_live_config(self, system_instruction: str | None) -> types.LiveConnectConfig:
         fdecls = [_to_function_declaration(t) for t in self._tools]
+        # Audio-modality responses consume output tokens for audio frames (~25-50 tok/s);
+        # avoid choking live turns with small text-sized caps (e.g. 160 or 380).
+        live_max_tokens = max(self.max_output_tokens, 2048) if self.max_output_tokens is not None else None
         return types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
             output_audio_transcription=types.AudioTranscriptionConfig(),
             temperature=self.temperature,
-            max_output_tokens=self.max_output_tokens,
+            max_output_tokens=live_max_tokens,
             system_instruction=(
                 types.Content(parts=[types.Part(text=system_instruction)])
                 if system_instruction
