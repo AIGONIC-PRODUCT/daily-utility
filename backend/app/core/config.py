@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     mcp_token_expire_seconds: int = 300
     service_auth_secret: str = ""
     bow_url: str = "http://127.0.0.1:8002"
-    bow_connect_timeout_seconds: float = 3.0
+    bow_connect_timeout_seconds: float = 8.0
     bow_request_timeout_seconds: float = 45.0
     otp_dev_mode: bool = True
     otp_expire_minutes: int = 5
@@ -80,6 +80,17 @@ class Settings(BaseSettings):
                 return "/tmp/worker-connect-uploads"
         return str(value)
 
+    @field_validator("bow_url", mode="before")
+    @classmethod
+    def normalize_bow_url(cls, value: str) -> str:
+        raw = str(value or "").strip().rstrip("/")
+        if os.getenv("VERCEL") == "1" and raw in {
+            "http://127.0.0.1:8002",
+            "http://localhost:8002",
+        }:
+            return ""
+        return raw
+
     @field_validator("database_url", mode="before")
     @classmethod
     def normalize_database_url(cls, value: str) -> str:
@@ -97,8 +108,8 @@ class Settings(BaseSettings):
     @property
     def cors_origin_regex(self) -> str | None:
         if self.app_env.lower() in {"development", "test"}:
-            return r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?|capacitor://localhost)$"
-        return None
+            return r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?|capacitor://localhost|ionic://localhost)$"
+        return r"^(https?://localhost(:\d+)?|capacitor://localhost|ionic://localhost)$"
 
     @property
     def ai_enabled(self) -> bool:

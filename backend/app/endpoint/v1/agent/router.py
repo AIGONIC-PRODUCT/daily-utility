@@ -63,15 +63,24 @@ async def _proxy_bow_http(
     trace_headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     if not settings.bow_url:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="BOW agent service is not configured")
+        print(f"[Daily Utility API BOW Proxy] 503 {method} {path}: BOW_URL is not configured", flush=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="BOW agent service is not configured (set BOW_URL)",
+        )
 
     headers = _build_bow_headers(user, user_token, trace_headers)
     url = f"{settings.bow_url.rstrip('/')}{path}"
+    target_host = urlparse(url).netloc or url
     timeout = httpx.Timeout(timeout=settings.bow_request_timeout_seconds, connect=settings.bow_connect_timeout_seconds)
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.request(method, url, headers=headers, json=json_body)
     except httpx.HTTPError as exc:
+        print(
+            f"[Daily Utility API BOW Proxy] 503 {method} {path} target={target_host} error={type(exc).__name__}",
+            flush=True,
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"BOW agent service is unavailable ({type(exc).__name__})",
@@ -82,6 +91,11 @@ async def _proxy_bow_http(
             detail = resp.json().get("detail")
         except ValueError:
             detail = resp.text or "BOW agent request failed"
+        if resp.status_code >= 500:
+            print(
+                f"[Daily Utility API BOW Proxy] upstream={resp.status_code} {method} {path} target={target_host} detail={detail}",
+                flush=True,
+            )
         raise HTTPException(status_code=resp.status_code, detail=detail)
 
     return resp.json()

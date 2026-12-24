@@ -31,8 +31,8 @@ class Settings(BaseSettings):
     service_auth_secret: str = ""
 
     # Backend HTTP client timeouts
-    backend_connect_timeout_seconds: float = 3.0
-    backend_timeout_seconds: float = 15.0
+    backend_connect_timeout_seconds: float = 8.0
+    backend_timeout_seconds: float = 20.0
 
     # Logfire (dedicated MCP service name, never inherited from BOW)
     logfire_token: str = ""

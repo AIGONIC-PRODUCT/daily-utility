@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import os
 
 import logfire
 import uvicorn
@@ -63,10 +64,11 @@ app = RequestDebugASGIMiddleware(AuthASGIMiddleware(http_app, exempt_paths={"/he
 
 
 def main() -> None:
+    resolved_port = int(os.environ.get("MCP_PORT") or os.environ.get("PORT") or settings.mcp_port)
     uvicorn.run(
         app,
         host=settings.mcp_host,
-        port=settings.mcp_port,
+        port=resolved_port,
         log_level="info",
     )
 

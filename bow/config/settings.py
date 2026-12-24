@@ -49,8 +49,8 @@ class Settings(BaseSettings):
 
     # MCP Client Configuration
     mcp_server_url: str = "http://127.0.0.1:8001/mcp"
-    mcp_connect_timeout_seconds: float = 3.0
-    mcp_request_timeout_seconds: float = 15.0
+    mcp_connect_timeout_seconds: float = 8.0
+    mcp_request_timeout_seconds: float = 20.0
     mcp_max_retries: int = 2
 
     # Auth / JWT & Service-to-Service

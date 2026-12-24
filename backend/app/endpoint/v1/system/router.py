@@ -17,7 +17,11 @@ async def health(shallow: bool = False, db: Session = Depends(get_db)):
     if shallow:
         return {"status": "ok", "database": "connected", "ai_configured": settings.ai_enabled}
 
-    bow_status: dict = {"reachable": False, "status_code": None}
+    bow_status: dict = {
+        "reachable": False,
+        "status_code": None,
+        **({} if settings.bow_url else {"error": "BOW_URL is not configured"}),
+    }
     if settings.bow_url:
         try:
             async with httpx.AsyncClient(timeout=1.5) as client:

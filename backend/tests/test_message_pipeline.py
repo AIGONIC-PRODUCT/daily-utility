@@ -320,6 +320,27 @@ class MessagePipelineTests(unittest.TestCase):
             with self.client.websocket_connect(f"/api/ws/bookings/{booking_id}/location?token={self.token_2}"):
                 pass
 
+    def test_vercel_localhost_bow_url_normalizes_and_reports_diagnostic_503(self):
+        from app.core.config import Settings
+
+        with patch.dict("os.environ", {"VERCEL": "1", "BOW_URL": "http://127.0.0.1:8002"}):
+            vercel_settings = Settings(_env_file=None)
+            self.assertEqual(vercel_settings.bow_url, "")
+
+        with patch.object(settings, "bow_url", ""):
+            res = self.client.post(
+                "/api/agent/chat",
+                headers={"Authorization": f"Bearer {self.token_1}"},
+                json={"message": "hi"},
+            )
+            self.assertEqual(res.status_code, 503)
+            self.assertIn("BOW_URL", res.json()["detail"])
+
+            health_res = self.client.get("/api/health")
+            self.assertEqual(health_res.status_code, 200)
+            self.assertFalse(health_res.json()["bow"]["reachable"])
+            self.assertIn("BOW_URL", health_res.json()["bow"]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
