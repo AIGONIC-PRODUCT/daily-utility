@@ -56,8 +56,20 @@ jobs:
 
       - name: Build web bundle & sync Capacitor Android
         env:
-          VITE_API_URL: ${{ inputs.api_url || vars.VITE_API_URL || 'http://localhost:8000/api' }}
-        run: npm run android:sync
+          VITE_API_URL: ${{ inputs.api_url || vars.VITE_API_URL || secrets.VITE_API_URL }}
+        run: |
+          if [ -z "$VITE_API_URL" ]; then
+            echo "::error::Set VITE_API_URL as a GitHub Actions variable or secret, or provide api_url when manually starting this workflow."
+            exit 1
+          fi
+          case "$VITE_API_URL" in
+            https://*/api) ;;
+            *)
+              echo "::error::VITE_API_URL must be a public HTTPS backend URL ending in /api."
+              exit 1
+              ;;
+          esac
+          npm run android:sync
 
       - name: Prepare Android release keystore
         env:
