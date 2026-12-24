@@ -1,4 +1,5 @@
 from functools import lru_cache
+import os
 from pathlib import Path
 
 from pydantic import field_validator
@@ -6,6 +7,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+DEFAULT_UPLOAD_DIR = (
+    Path("/tmp/worker-connect-uploads")
+    if os.getenv("VERCEL") == "1"
+    else BACKEND_DIR / "uploads"
+)
 
 
 class Settings(BaseSettings):
@@ -43,7 +49,7 @@ class Settings(BaseSettings):
     test_worker_mobile: str = "+919999999992"
     test_worker_password: str = "WorkerTest123!"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8080,http://127.0.0.1:8080"
-    upload_dir: str = str(BACKEND_DIR / "uploads")
+    upload_dir: str = str(DEFAULT_UPLOAD_DIR)
     max_upload_bytes: int = 5 * 1024 * 1024
     twilio_account_sid: str = ""
     twilio_auth_token: str = ""
