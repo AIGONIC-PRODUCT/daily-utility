@@ -10,8 +10,13 @@ from features.mcp_bridge.client import (
     mcp_client,
 )
 from features.mcp_bridge.schemas import ToolCallRequest
+from features.agent.context import MUTATING_BOOKING_TOOLS
 
 router = APIRouter(prefix="/mcp", tags=["mcp"])
+
+# These actions require the persisted confirmation flow. Keep this set aligned
+# with the graph's confirmation gate so the generic bridge cannot bypass it.
+DIRECT_CALL_BLOCKED_TOOLS = MUTATING_BOOKING_TOOLS
 
 
 @router.get("/tools")
@@ -32,6 +37,11 @@ async def invoke_mcp_tool(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     token = extract_bearer_token(authorization)
+    if payload.tool_name in DIRECT_CALL_BLOCKED_TOOLS:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This action must be initiated through /agent/chat so the persisted confirmation flow can authorize it.",
+        )
     try:
         result = await mcp_client.call_tool(payload.tool_name, payload.arguments, token)
         return {"tool_name": payload.tool_name, "result": result}

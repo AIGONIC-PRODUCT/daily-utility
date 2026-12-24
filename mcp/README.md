@@ -78,9 +78,30 @@ Expected healthy output reports `"status": "ok"`, `"stateless_http": true`, `"da
   - `get_user_addresses`
   - `list_my_bookings`
   - `get_booking_details`
+  - `get_booking_status`
   - `create_booking`
   - `update_booking`
   - `cancel_booking`
+  - `reschedule_booking`
+  - `get_my_jobs`
+  - `accept_job`
+  - `reject_job`
+  - `update_job_status`
+  - `set_worker_availability`
+  - `get_worker_location`
+  - `request_additional_charge`
+  - `decide_additional_charge`
+  - `get_payment_status`
+  - `get_invoice`
+  - `review_worker`
+  - `get_booking_messages`
+  - `send_booking_message`
+  - `add_work_photo`
+  - `get_work_photos`
+  - `complete_job`
+  - `get_earnings_summary`
+
+All MCP requests require both a delegated user JWT and a valid `X-Service-Token`. Missing `SERVICE_AUTH_SECRET` fails closed and prevents authenticated tool calls.
 
 ## Setup Support & Troubleshooting
 

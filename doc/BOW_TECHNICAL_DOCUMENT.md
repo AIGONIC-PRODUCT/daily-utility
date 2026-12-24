@@ -125,7 +125,7 @@ Mutating tools (`create_booking`, `update_booking`, `cancel_booking`) are interc
 | --- | --- | --- |
 | `GET /health` | None | Reports BOW DB status, checkpointer mode (`postgres` or `memory`), and MCP `/health` status (`ok` or `degraded`). |
 | `GET /mcp/tools` | `Authorization: Bearer <user_jwt>` | Lists available tools from the MCP server. |
-| `POST /mcp/call` | `Authorization: Bearer <user_jwt>` | Directly invokes an MCP tool (`tool_name`, `arguments`). Strips any caller-supplied `user_id` or `organization_id`. |
+| `POST /mcp/call` | `Authorization: Bearer <user_jwt>` | Directly invokes MCP tools (`tool_name`, `arguments`). Booking/job actions covered by the confirmation gate return `409` and must be started through `/agent/chat` to use persisted confirmation. Caller-supplied `user_id` and `organization_id` are stripped. |
 | `POST /agent/chat` | `Authorization: Bearer <user_jwt>` | Sends a `text` or `voice` message (`message`, optional `thread_id`, `mode`, `location`). Returns `AgentResponse`. |
 | `POST /agent/confirm` | `Authorization: Bearer <user_jwt>` | Approves or rejects a `pending_action` (`thread_id`, `action_id`, `decision`). |
 | `GET /agent/threads/{thread_id}` | `Authorization: Bearer <user_jwt>` | Returns thread checkpoint message count and pending action state scoped to the authenticated user. |

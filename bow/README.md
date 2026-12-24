@@ -87,7 +87,8 @@ Expected healthy output reports `"status": "ok"`, `"database": "connected"`, `"c
 - `POST /agent/confirm` — Approve or reject a pending HITL action (`thread_id`, `action_id`, `decision`).
 - `GET /agent/threads/{thread_id}` — Inspect checkpoint message count and pending confirmation state.
 - `WS /agent/ws` — Real-time WebSocket for Android voice/text streaming (supports `Authorization` header or first-frame `auth`, `ping`, and `barge_in`).
-- `GET /mcp/tools` & `POST /mcp/call` — Direct authenticated MCP bridge endpoints.
+- `GET /mcp/tools` — Lists the authenticated MCP tool catalog.
+- `POST /mcp/call` — Direct authenticated bridge. Booking/job actions covered by BOW's confirmation gate return `409`; start those through `/agent/chat` so BOW can persist and require confirmation.
 
 ## Running Tests
 

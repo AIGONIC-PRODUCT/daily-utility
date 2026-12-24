@@ -74,7 +74,7 @@ sequenceDiagram
 ## 4. Security & Authentication (`features/auth/security.py`)
 
 1. **`AuthASGIMiddleware`**: Wraps the FastMCP Starlette ASGI app and exempts `/health`. All requests to `/mcp` must pass `authenticate_headers()` before FastMCP dispatches any method (`tools/list`, `tools/call`). Invalid or missing credentials return HTTP `401 Unauthorized`.
-2. **Service-to-Service Verification (`verify_service_token`)**: When `SERVICE_AUTH_SECRET` is set, validates `X-Service-Token` (`HS256`, `iss="aigonic-bow"`, `aud="aigonic-mcp"`, required `exp`, `sub`, `iss`, `aud`).
+2. **Service-to-Service Verification (`verify_service_token`)**: Always validates `X-Service-Token` (`HS256`, `iss="aigonic-bow"`, `aud="aigonic-mcp"`, required `exp`, `sub`, `iss`, `aud`). Missing `SERVICE_AUTH_SECRET` fails closed.
 3. **Delegated User JWT Verification (`verify_user_bearer_token`)**: Validates `Authorization: Bearer <token>` (`HS256`, `iss="aigonic-backend"`, `aud="aigonic-mcp"`, required `exp`, `sub`, `iss`, `aud`, `role`), returning an `AuthenticatedPrincipal` dataclass.
 4. **Outbound MCP → Backend Service Token (`create_mcp_to_backend_service_token`)**: Mints a 60-second service JWT (`iss="aigonic-mcp"`, `aud="aigonic-api"`) forwarded alongside the user's `mcp_token` when calling Backend APIs. Backend rejects `mcp_token` if `X-Service-Token` is absent or invalid.
 5. **No Secret Logging**: `capture_headers=False` is enforced on Starlette and HTTPX instrumentation, and tool logs only emit `user_id`, `booking_code`, `tool`, and `latency_ms`.
@@ -92,9 +92,24 @@ All tools enforce `require_authenticated_principal()` internally and derive iden
 | `plan_booking_context` | `features/bookings` | `asyncio.gather` (DB catalog + Backend `/api/addresses`) | Coarse-grained voice-optimized tool returning matching services, professionals, and saved addresses in a single MCP round-trip. |
 | `list_my_bookings` | `features/bookings` | Backend `GET /api/bookings` | Lists bookings filtered by user role and `organization_id`, with optional `status_filter`. |
 | `get_booking_details` | `features/bookings` | Backend `GET /api/bookings/{booking_id}` | Retrieves booking details with user ownership & organization enforcement. |
+| `get_booking_status` | `features/bookings` | Backend `GET /api/bookings/{booking_id}` | Returns booking lifecycle, OTP, payment, and next-step status. |
 | `create_booking` | `features/bookings` | Backend `POST /api/bookings` | Creates a booking (`service_id`, `scheduled_at`, `address`, `instructions`) forwarding `Idempotency-Key` to prevent duplicates on retry. |
 | `update_booking` | `features/bookings` | Backend `PATCH /api/bookings/{booking_id}` | Updates `scheduled_at`, `address`, or `instructions` for pending/assigned bookings owned by the customer. |
 | `cancel_booking` | `features/bookings` | Backend `POST /api/bookings/{booking_id}/cancel` | Cancels an eligible booking transactionally (`pending`, `assigned`, or `accepted`). |
+| `reschedule_booking` | `features/bookings` | Backend `PATCH /api/bookings/{booking_id}/reschedule` | Requests an eligible booking reschedule. |
+| `get_my_jobs` | `features/bookings` | Backend `GET /api/worker/dashboard` | Lists worker offers/jobs and worker dashboard summary. |
+| `accept_job`, `reject_job` | `features/bookings` | Backend booking accept/reject endpoints | Accepts or declines a worker job assignment. |
+| `update_job_status` | `features/bookings` | Backend booking status or OTP endpoint | Advances worker job status and validates OTP when supplied. |
+| `set_worker_availability` | `features/bookings` | Backend `PATCH /api/worker/availability` | Changes the authenticated worker's availability. |
+| `get_worker_location` | `features/bookings` | Backend `GET /api/bookings/{booking_id}/location` | Retrieves available worker tracking details for a booking. |
+| `request_additional_charge`, `decide_additional_charge` | `features/bookings` | Backend charge create/decision endpoints | Creates a worker charge request or records the customer's decision. |
+| `get_payment_status` | `features/bookings` | Backend `GET /api/payments/{booking_id}` | Reads payment state for an accessible booking. |
+| `get_invoice` | `features/bookings` | Backend `GET /api/invoices/{booking_id}` | Reads the invoice for an accessible booking. |
+| `review_worker` | `features/bookings` | Backend `POST /api/bookings/{booking_id}/review` | Submits a customer rating and optional comment. |
+| `get_booking_messages`, `send_booking_message` | `features/bookings` | Backend booking message endpoints | Reads or sends booking chat messages. |
+| `add_work_photo`, `get_work_photos` | `features/bookings` | Backend booking work-photo endpoints | Uploads or lists before/after job photos. |
+| `complete_job` | `features/bookings` | Backend `POST /api/bookings/{booking_id}/verify-otp` | Completes a worker job using its completion OTP. |
+| `get_earnings_summary` | `features/bookings` | Backend `GET /api/worker/payouts` | Returns worker payout and earnings summary for a selected period. |
 
 ---
 

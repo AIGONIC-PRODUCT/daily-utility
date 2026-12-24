@@ -211,11 +211,10 @@ class BowMCPClient:
     async def _build_mcp_headers(self, user_bearer_token: str) -> dict[str, str]:
         mcp_token = await self.exchange_for_mcp_token(user_bearer_token)
         headers: dict[str, str] = {"Authorization": f"Bearer {mcp_token}"}
-        if settings.service_auth_secret:
-            try:
-                headers["X-Service-Token"] = create_bow_service_token()
-            except RuntimeError as exc:
-                raise MCPAuthError(str(exc)) from exc
+        try:
+            headers["X-Service-Token"] = create_bow_service_token()
+        except RuntimeError as exc:
+            raise MCPAuthError(str(exc)) from exc
         req_id = get_request_id()
         if req_id and req_id != "-":
             headers["X-Request-ID"] = req_id

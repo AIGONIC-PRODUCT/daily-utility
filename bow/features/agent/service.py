@@ -361,6 +361,8 @@ class AgentService:
                 language=request.language,
                 intent=intent_info.intent,
                 message=request.message,
+                user_id=ctx.user_id,
+                location=request.location,
             )
             if semantic_hit_payload is not None and not existing_pending:
                 set_request_stage("agent.semantic_cache_hit")
@@ -599,6 +601,8 @@ class AgentService:
                         "ui_card": ui_card.model_dump(mode="json") if ui_card else None,
                         "tools_used": tools_used,
                     },
+                    user_id=ctx.user_id,
+                    location=request.location,
                 )
 
             if session_row:

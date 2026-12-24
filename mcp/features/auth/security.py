@@ -102,8 +102,9 @@ def create_mcp_to_backend_service_token() -> str:
 def authenticate_headers(headers: dict[str, str]) -> AuthenticatedPrincipal:
     """Authenticate both service-to-service and delegated user JWT headers."""
     normalized = {k.lower(): v for k, v in headers.items()}
-    if settings.service_auth_secret:
-        verify_service_token(normalized.get("x-service-token"), expected_issuer="aigonic-bow")
+    # Fail closed when the shared secret is missing or the service header is
+    # absent. A delegated user token alone is not sufficient for MCP access.
+    verify_service_token(normalized.get("x-service-token"), expected_issuer="aigonic-bow")
     return verify_user_bearer_token(normalized.get("authorization"))
 
 

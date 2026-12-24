@@ -138,18 +138,47 @@ class AgentCacheSuite:
         )
         return not any(term in norm for term in blocked_terms)
 
-    def get_semantic_reply(self, *, role: str, language: str, intent: str, message: str) -> dict[str, Any] | None:
+    def get_semantic_reply(
+        self,
+        *,
+        role: str,
+        language: str,
+        intent: str,
+        message: str,
+        user_id: str | None = None,
+        location: str | None = None,
+    ) -> dict[str, Any] | None:
+        if not user_id:
+            return None
         norm = self._normalize_query(message)
         if not self._is_semantic_cacheable(role=role, intent=intent, norm=norm):
             return None
-        key = hashlib.sha256(f"{role}:{language}:{intent}:{norm}".encode("utf-8")).hexdigest()[:24]
+        normalized_location = self._normalize_query(location or "")
+        key = hashlib.sha256(
+            f"{user_id}:{normalized_location}:{role}:{language}:{intent}:{norm}".encode("utf-8")
+        ).hexdigest()[:24]
         return self.semantic.get(key)
 
-    def set_semantic_reply(self, *, role: str, language: str, intent: str, message: str, payload: dict[str, Any]) -> None:
+    def set_semantic_reply(
+        self,
+        *,
+        role: str,
+        language: str,
+        intent: str,
+        message: str,
+        payload: dict[str, Any],
+        user_id: str | None = None,
+        location: str | None = None,
+    ) -> None:
+        if not user_id:
+            return None
         norm = self._normalize_query(message)
         if not self._is_semantic_cacheable(role=role, intent=intent, norm=norm):
             return None
-        key = hashlib.sha256(f"{role}:{language}:{intent}:{norm}".encode("utf-8")).hexdigest()[:24]
+        normalized_location = self._normalize_query(location or "")
+        key = hashlib.sha256(
+            f"{user_id}:{normalized_location}:{role}:{language}:{intent}:{norm}".encode("utf-8")
+        ).hexdigest()[:24]
         self.semantic.set(key, payload)
 
     @staticmethod
