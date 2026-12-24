@@ -7,15 +7,6 @@ from typing import Any, Literal
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
-from features.agent.memory import ContextCache, MemoryStore, UserMemoryData
-from features.agent.router import IntentSentimentResult
-from features.mcp_bridge import (
-    MCPAuthError,
-    MCPToolCallError,
-    MCPUnavailableError,
-    mcp_client,
-)
-
 MUTATING_BOOKING_TOOLS = frozenset({
     "create_booking",
     "update_booking",
@@ -25,6 +16,15 @@ MUTATING_BOOKING_TOOLS = frozenset({
     "accept_job",
     "reject_job",
 })
+
+from features.agent.memory import ContextCache, MemoryStore, UserMemoryData
+from features.agent.router import IntentSentimentResult
+from features.mcp_bridge.client import (
+    MCPAuthError,
+    MCPToolCallError,
+    MCPUnavailableError,
+    mcp_client,
+)
 
 
 @dataclass
