@@ -152,6 +152,16 @@ class AgentService:
         intent_info: IntentSentimentResult,
         language: str = "en",
     ) -> str:
+        if ctx.role == "worker":
+            if intent_info.intent == "help":
+                return (
+                    f"Hi {ctx.name}, I can check your job offers, help accept or reject assignments, "
+                    "update job progress with customer OTPs, and read/send booking messages."
+                )
+            return (
+                f"Hi {ctx.name}! Ready to help with your jobs. "
+                "Ask me to show your offers, accept a booking, or update a job status."
+            )
         if language == "ta":
             if intent_info.intent == "help":
                 return f"வணக்கம் {ctx.name}, பிளம்பர் அல்லது வீட்டு சேவைகளைத் தேடவும், முன்பதிவு செய்யவும், மாற்றவும் அல்லது ரத்து செய்யவும் நான் உதவுவேன்."
@@ -163,7 +173,7 @@ class AgentService:
         if intent_info.intent == "help":
             return (
                 f"Hi {ctx.name}, I can help you find plumbers or home services, "
-                "schedule or update appointments, and check or cancel your bookings."
+                "schedule or update appointments, check invoices/payments, and review completed services."
             )
         if ctx.user_memory.preferred_category:
             return (
@@ -180,11 +190,12 @@ class AgentService:
         request: AgentChatRequest,
         user_bearer_token: str,
     ) -> AgentResponse:
-        """Process a voice/text message with PostgreSQL checkpoints, memory, and fast-path routing."""
+        """Process a voice/text message through the Customer or Worker agent."""
         started = time.perf_counter()
         set_request_stage("agent.fetch_profile")
         profile = await mcp_client.fetch_user_profile(user_bearer_token)
         user_id = str(profile["id"])
+        role = str(profile.get("role") or "customer")
         public_thread_id, scoped_thread = self._scoped_thread_id(user_id, request.thread_id)
         req_id = get_request_id()
 
@@ -203,9 +214,11 @@ class AgentService:
         intent_info = classify_intent_and_sentiment(
             request.message,
             has_pending_action=(existing_pending is not None),
+            role=role,
         )
         logger.debug(
-            "handle_message user=%s thread=%s mode=%s lang=%s intent=%s sentiment=%s fast_path=%s has_pending=%s",
+            "handle_message agent=%s user=%s thread=%s mode=%s lang=%s intent=%s sentiment=%s fast_path=%s has_pending=%s",
+            "worker_agent" if role == "worker" else "customer_agent",
             user_id,
             public_thread_id,
             request.mode,
@@ -228,6 +241,7 @@ class AgentService:
                 ),
                 user_bearer_token,
                 user_id=user_id,
+                user_role=role,
                 intent_info=intent_info,
             )
 
@@ -337,6 +351,7 @@ class AgentService:
                     intent=intent_info.intent,
                     sentiment=intent_info.sentiment,
                     fast_path_used=True,
+                    agent_role=ctx.role,
                     token_usage=token_usage,
                 )
 
@@ -405,6 +420,7 @@ class AgentService:
                     intent=intent_info.intent,
                     sentiment=intent_info.sentiment,
                     fast_path_used=True,
+                    agent_role=ctx.role,
                     token_usage=token_usage,
                 )
 
@@ -414,8 +430,8 @@ class AgentService:
                 intent_info.detected_category,
             )
             _, prompt_prefix_hit = self._caches.record_prompt_prefix(
-                request.mode,
-                get_static_system_prefix(request.mode),
+                f"{ctx.role}:{request.mode}",
+                get_static_system_prefix(request.mode, role=ctx.role),
             )
             system_prompt = build_system_prompt(
                 ctx,
@@ -426,7 +442,7 @@ class AgentService:
                 active_state=active_state,
                 retrieved_knowledge=retrieved_knowledge,
             )
-            tools = build_mcp_tools(user_bearer_token) if ctx.mcp_available else []
+            tools = build_mcp_tools(user_bearer_token, role=ctx.role) if ctx.mcp_available else []
             prior_snapshot = await self._graph.aget_state({"configurable": {"thread_id": scoped_thread}})
             prior_msg_count = len((prior_snapshot.values or {}).get("messages", [])) if prior_snapshot else 0
 
@@ -586,7 +602,10 @@ class AgentService:
                 )
 
             if session_row:
-                state_patch: dict[str, Any] = {"last_intent": intent_info.intent}
+                state_patch: dict[str, Any] = {
+                    "last_intent": intent_info.intent,
+                    "agent_type": "worker_agent" if ctx.role == "worker" else "customer_agent",
+                }
                 if intent_info.detected_category:
                     state_patch["category"] = intent_info.detected_category
                 await self._conv_store.record_turn(
@@ -645,6 +664,7 @@ class AgentService:
                 intent=intent_info.intent,
                 sentiment=intent_info.sentiment,
                 fast_path_used=False,
+                agent_role=ctx.role,
                 token_usage=token_usage,
             )
 
@@ -654,12 +674,19 @@ class AgentService:
         user_bearer_token: str,
         *,
         user_id: str | None = None,
+        user_role: str | None = None,
         intent_info: IntentSentimentResult | None = None,
     ) -> AgentResponse:
         """Execute or reject a persisted pending mutating MCP action and update verified memory."""
         set_request_stage("agent.confirm.lookup")
         started = time.perf_counter()
-        resolved_uid = user_id or str((await mcp_client.fetch_user_profile(user_bearer_token))["id"])
+        if user_id and user_role:
+            resolved_uid = user_id
+            resolved_role = user_role
+        else:
+            prof = await mcp_client.fetch_user_profile(user_bearer_token)
+            resolved_uid = user_id or str(prof["id"])
+            resolved_role = user_role or str(prof.get("role") or "customer")
         scoped_thread = f"{resolved_uid}:{request.thread_id}"
         session_row = await self._conv_store.ensure_session(
             scoped_thread_id=scoped_thread,
@@ -751,14 +778,23 @@ class AgentService:
         await self._pending_store.delete(scoped_thread)
         self._context_cache.invalidate(resolved_uid)
         self._caches.invalidate_user_tools(resolved_uid)
-        if isinstance(result, dict):
+        if isinstance(result, dict) and resolved_role == "customer":
             await self._memory_store.record_verified_booking(resolved_uid, booking=result)
 
-        code = result.get("code") if isinstance(result, dict) else None
+        res_booking = result.get("booking") if isinstance(result, dict) and isinstance(result.get("booking"), dict) else result
+        code = res_booking.get("code") if isinstance(res_booking, dict) else None
         if pending.tool_name == "create_booking" and code:
             reply = f"Your booking {code} is confirmed."
+        elif pending.tool_name == "reschedule_booking" and code:
+            reply = f"Booking {code} has been rescheduled."
+        elif pending.tool_name == "decide_additional_charge" and isinstance(result, dict):
+            reply = f"Additional charge request has been {result.get('status', 'updated')}."
         elif pending.tool_name == "cancel_booking" and code:
             reply = f"Booking {code} has been cancelled."
+        elif pending.tool_name == "accept_job" and code:
+            reply = f"You have accepted job {code}."
+        elif pending.tool_name == "reject_job" and code:
+            reply = f"Job {code} has been declined."
         elif code:
             reply = f"Booking {code} has been updated."
         else:
@@ -810,4 +846,5 @@ class AgentService:
             intent=intent_info.intent if intent_info else "confirm",
             sentiment=intent_info.sentiment if intent_info else "neutral",
             fast_path_used=True,
+            agent_role=resolved_role,
         )

@@ -29,6 +29,14 @@ _READONLY_CACHEABLE_TOOLS = frozenset({
     "get_user_addresses",
     "list_my_bookings",
     "get_booking_details",
+    "get_booking_status",
+    "get_my_jobs",
+    "get_worker_location",
+    "get_work_photos",
+    "get_earnings_summary",
+    "get_payment_status",
+    "get_invoice",
+    "get_booking_messages",
 })
 
 
@@ -59,6 +67,14 @@ def _summarize_pending_action(tool_name: str, args: dict[str, Any]) -> str:
         return f"Update booking {args.get('booking_id')}"
     if tool_name == "cancel_booking":
         return f"Cancel booking {args.get('booking_id')}"
+    if tool_name == "reschedule_booking":
+        return f"Reschedule booking {args.get('booking_id')} to {args.get('scheduled_at')}"
+    if tool_name == "decide_additional_charge":
+        return f"Mark additional charge {args.get('charge_id')} as {args.get('decision')}"
+    if tool_name == "accept_job":
+        return f"Accept job {args.get('booking_id')}"
+    if tool_name == "reject_job":
+        return f"Decline job {args.get('booking_id')}"
     return f"Execute {tool_name}"
 
 
@@ -172,6 +188,9 @@ async def execute_tools_node(state: AgentState, config: RunnableConfig) -> dict[
                 in_turn_dedup[dedup_key] = parsed
                 if cache_suite is not None and user_id:
                     cache_suite.set_tool_result(user_id, org_id, name, args, parsed)
+            elif name not in _READONLY_CACHEABLE_TOOLS and not (isinstance(parsed, dict) and parsed.get("error")):
+                if cache_suite is not None and user_id:
+                    cache_suite.invalidate_user_tools(user_id)
 
         compact_json, chars_saved = prune_tool_payload_for_llm(name, parsed)
         if chars_saved > 0:

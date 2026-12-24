@@ -47,4 +47,5 @@ class AgentResponse(BaseModel):
     intent: str = "general"
     sentiment: str = "neutral"
     fast_path_used: bool = False
+    agent_role: str = "customer"
     token_usage: dict[str, Any] | None = None

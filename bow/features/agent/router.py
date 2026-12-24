@@ -11,6 +11,12 @@ IntentType = Literal[
     "booking_cancel",
     "booking_create",
     "service_search",
+    "job_list",
+    "job_action",
+    "job_status",
+    "payment_invoice",
+    "review",
+    "booking_message",
     "general",
 ]
 SentimentType = Literal["urgent", "frustrated", "positive", "neutral"]
@@ -106,6 +112,7 @@ def classify_intent_and_sentiment(
     message: str,
     *,
     has_pending_action: bool = False,
+    role: str = "customer",
 ) -> IntentSentimentResult:
     """Classify user message intent and sentiment deterministically without an extra LLM hop."""
     cleaned = re.sub(r"[!?.]+$", "", message.strip().lower())
@@ -146,6 +153,84 @@ def classify_intent_and_sentiment(
                 needs_full_context=False,
             )
 
+    if role == "worker":
+        if re.search(r"\b(online|offline|availability|available)\b", cleaned):
+            return IntentSentimentResult(
+                intent="job_list",
+                sentiment=sentiment,
+                fast_path=False,
+                needs_full_context=True,
+                detected_category=category,
+            )
+        if re.search(r"\b(earning|earnings|payout|payouts|commission|net)\b", cleaned):
+            return IntentSentimentResult(
+                intent="payment_invoice",
+                sentiment=sentiment,
+                fast_path=False,
+                needs_full_context=True,
+                detected_category=category,
+            )
+        if re.search(r"\b(accept|reject|decline|take)\b", cleaned) and re.search(r"\b(job|offer|booking|request|wc-)\b", cleaned):
+            return IntentSentimentResult(
+                intent="job_action",
+                sentiment=sentiment,
+                fast_path=False,
+                needs_full_context=True,
+                detected_category=category,
+            )
+        if re.search(r"\b(on the way|on_the_way|arrived|in progress|in_progress|start job|complete|otp|status)\b", cleaned):
+            return IntentSentimentResult(
+                intent="job_status",
+                sentiment=sentiment,
+                fast_path=False,
+                needs_full_context=True,
+                detected_category=category,
+            )
+        if re.search(r"\b(jobs?|offers?|assignments?|schedule|dashboard|assigned)\b", cleaned):
+            return IntentSentimentResult(
+                intent="job_list",
+                sentiment=sentiment,
+                fast_path=False,
+                needs_full_context=True,
+                detected_category=category,
+            )
+
+    if re.search(r"\b(reschedule|extra charge|additional charge|work photo|photos?|worker location|track worker)\b", cleaned):
+        return IntentSentimentResult(
+            intent="booking_status",
+            sentiment=sentiment,
+            fast_path=False,
+            needs_full_context=True,
+            detected_category=category,
+        )
+
+    if re.search(r"\b(message|messages|chat|reply|tell the|send .* message)\b", cleaned):
+        return IntentSentimentResult(
+            intent="booking_message",
+            sentiment=sentiment,
+            fast_path=False,
+            needs_full_context=True,
+            detected_category=category,
+        )
+
+    if re.search(r"\b(invoice|bill|receipt|payment|paid|cash|pay status)\b", cleaned):
+        return IntentSentimentResult(
+            intent="payment_invoice",
+            sentiment=sentiment,
+            fast_path=False,
+            needs_full_context=True,
+            detected_category=category,
+        )
+
+    if re.search(r"\b(review|rate|rating|stars?)\b", cleaned):
+        return IntentSentimentResult(
+            intent="review",
+            sentiment=sentiment,
+            fast_path=False,
+            needs_full_context=True,
+            detected_category=category,
+        )
+
     if re.search(r"\b(cancel|abort)\b", cleaned) and "booking" in cleaned:
         return IntentSentimentResult(
             intent="booking_cancel",
@@ -164,7 +249,7 @@ def classify_intent_and_sentiment(
             detected_category=category,
         )
 
-    if re.search(r"\b(book|order|hire|schedule|need a|send a)\b", cleaned) or category is not None:
+    if role != "worker" and (re.search(r"\b(book|order|hire|schedule|need a|send a)\b", cleaned) or category is not None):
         return IntentSentimentResult(
             intent="booking_create",
             sentiment=sentiment,

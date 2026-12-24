@@ -54,9 +54,10 @@ def build_backend_headers(
     principal: AuthenticatedPrincipal | None = None,
     *,
     idempotency_key: str | None = None,
+    multipart: bool = False,
 ) -> dict[str, str]:
     """Build outbound headers with auth and W3C trace context propagation."""
-    headers: dict[str, str] = {"Content-Type": "application/json"}
+    headers: dict[str, str] = {} if multipart else {"Content-Type": "application/json"}
 
     inject(headers)
     try:
@@ -88,22 +89,35 @@ async def backend_request(
     principal: AuthenticatedPrincipal,
     *,
     json_body: dict[str, Any] | None = None,
+    params: dict[str, Any] | None = None,
+    form_data: dict[str, Any] | None = None,
+    files: dict[str, Any] | None = None,
     idempotency_key: str | None = None,
 ) -> Any:
     """Execute an authenticated Backend HTTP call over the shared pooled client."""
     client = get_backend_client()
-    headers = build_backend_headers(principal, idempotency_key=idempotency_key)
+    is_multipart = files is not None or form_data is not None
+    headers = build_backend_headers(principal, idempotency_key=idempotency_key, multipart=is_multipart)
     set_request_stage(f"backend_request:{method} {path}")
     started = time.perf_counter()
     logger.debug(
-        "Backend request start %s %s base_url=%s user=%s",
+        "Backend request start %s %s base_url=%s user=%s multipart=%s",
         method,
         path,
         settings.backend_url,
         principal.user_id,
+        is_multipart,
     )
+    req_kwargs: dict[str, Any] = {"headers": headers, "params": params}
+    if is_multipart:
+        if form_data is not None:
+            req_kwargs["data"] = form_data
+        if files is not None:
+            req_kwargs["files"] = files
+    else:
+        req_kwargs["json"] = json_body
     try:
-        response = await client.request(method, path, headers=headers, json=json_body)
+        response = await client.request(method, path, **req_kwargs)
     except httpx.TimeoutException as exc:
         logger.error(
             "Backend request TIMED OUT %s %s base_url=%s elapsed_ms=%.2f error=%s",

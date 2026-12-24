@@ -55,18 +55,73 @@ def build_ui_card(tool_payload: Any, pending: dict[str, Any] | None) -> UICard |
             items=services[:5],
             actions=["select_service"],
         )
-    if isinstance(tool_payload, list):
-        return UICard(
-            type="bookings_list",
-            title="Your Bookings",
-            items=tool_payload[:5],
-        )
     if isinstance(tool_payload, dict) and tool_payload.get("code") and tool_payload.get("status"):
         return UICard(
             type="booking",
             title=f"Booking {tool_payload.get('code')}",
             subtitle=f"Status: {tool_payload.get('status')}",
             items=[tool_payload],
+        )
+    if isinstance(tool_payload, dict) and isinstance(tool_payload.get("booking"), dict) and tool_payload["booking"].get("code"):
+        bk = tool_payload["booking"]
+        return UICard(
+            type="booking",
+            title=f"Booking {bk.get('code')}",
+            subtitle=f"Status: {bk.get('status', '')}",
+            items=[bk],
+        )
+    if isinstance(tool_payload, dict) and "jobs" in tool_payload:
+        jobs = tool_payload.get("jobs") or []
+        return UICard(
+            type="bookings_list",
+            title="Your Jobs & Offers",
+            subtitle=f"{len(jobs)} job(s)",
+            items=jobs[:5],
+        )
+    if isinstance(tool_payload, dict) and "summary" in tool_payload and "payouts" in tool_payload:
+        summary = tool_payload.get("summary") if isinstance(tool_payload.get("summary"), dict) else {}
+        return UICard(
+            type="info",
+            title="Earnings & Payouts",
+            subtitle=f"Net: INR {float(summary.get('net_earnings') or 0):.0f}",
+            items=[summary],
+        )
+    if isinstance(tool_payload, dict) and ("latitude" in tool_payload or "location" in tool_payload) and "booking_id" in tool_payload:
+        has_coords = tool_payload.get("latitude") is not None
+        return UICard(
+            type="info",
+            title="Worker Location" if has_coords else "Location Unavailable",
+            subtitle="Live tracking active" if has_coords else "Worker has not started live location sharing yet",
+            items=[tool_payload],
+        )
+    if isinstance(tool_payload, dict) and tool_payload.get("invoice_number") and "total_amount" in tool_payload:
+        return UICard(
+            type="booking",
+            title=f"Invoice {tool_payload.get('invoice_number')}",
+            subtitle=f"Total: INR {float(tool_payload.get('total_amount') or 0):.0f} · {tool_payload.get('payment_status', '')}",
+            items=[tool_payload],
+        )
+    if isinstance(tool_payload, dict) and "payment_status" in tool_payload and "invoice_status" in tool_payload:
+        return UICard(
+            type="info",
+            title=f"Payment: {tool_payload.get('payment_status')}",
+            subtitle=f"Invoice: {tool_payload.get('invoice_status')}",
+            items=[tool_payload],
+        )
+    if isinstance(tool_payload, list):
+        if tool_payload and isinstance(tool_payload[0], dict) and "phase" in tool_payload[0] and "url" in tool_payload[0]:
+            title = "Work Photos"
+            card_type: Literal["services", "booking", "confirmation", "bookings_list", "info"] = "info"
+        elif tool_payload and isinstance(tool_payload[0], dict) and "message" in tool_payload[0]:
+            title = "Booking Messages"
+            card_type = "info"
+        else:
+            title = "Your Bookings"
+            card_type = "bookings_list"
+        return UICard(
+            type=card_type,
+            title=title,
+            items=tool_payload[:5],
         )
     return None
 
@@ -123,11 +178,13 @@ async def build_degraded_response(
         except Exception:
             pass
 
-    if ctx.mcp_available and intent_info.intent == "booking_status":
+    if ctx.mcp_available and (intent_info.intent == "booking_status" or (ctx.role == "worker" and intent_info.intent == "job_list")):
         bookings = ctx.recent_bookings
+        label = "job(s)" if ctx.role == "worker" else "recent booking(s)"
+        card_payload: Any = {"jobs": bookings} if ctx.role == "worker" else bookings
         reply = (
             f"{prefix}the AI model is temporarily unavailable, "
-            f"and you currently have {len(bookings)} recent booking(s) listed below."
+            f"and you currently have {len(bookings)} {label} listed below."
         )
         return AgentResponse(
             thread_id=public_thread_id,
@@ -135,12 +192,13 @@ async def build_degraded_response(
             mode=mode,
             reply=reply,
             spoken_text=format_spoken_text(reply),
-            ui_card=build_ui_card(bookings, None),
+            ui_card=build_ui_card(card_payload, None),
             model=settings.gemini_model,
-            tools_used=["list_my_bookings"],
+            tools_used=["get_my_jobs" if ctx.role == "worker" else "list_my_bookings"],
             intent=intent_info.intent,
             sentiment=intent_info.sentiment,
             fast_path_used=False,
+            agent_role=ctx.role,
         )
 
     reply = (

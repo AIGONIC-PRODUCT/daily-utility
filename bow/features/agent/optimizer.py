@@ -83,12 +83,22 @@ _KNOWLEDGE_CHUNKS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     (
         "pricing_payments",
         ("price", "cost", "fee", "pay", "payment", "invoice", "cash", "refund"),
-        "Pricing & payment: always quote live catalog base_price from tools; never invent fees or final totals.",
+        "Pricing & payment: always quote live catalog or invoice totals; use get_payment_status/get_invoice.",
+    ),
+    (
+        "worker_otp_flow",
+        ("job_status", "on_the_way", "arrived", "in_progress", "completed", "otp"),
+        "Worker lifecycle: accepted->on_the_way->arrived->in_progress (Arrival OTP required)->completed (Completion OTP supported).",
+    ),
+    (
+        "messaging_review",
+        ("message", "chat", "review", "rate", "rating"),
+        "Messages require an accepted active booking; reviews require a completed booking and 1-5 rating.",
     ),
     (
         "safety_privacy",
-        ("otp", "password", "card", "pin", "verify"),
-        "Security: never request passwords, OTPs, or payment card details in chat.",
+        ("password", "card", "cvv", "pin"),
+        "Security: never request passwords, PINs, or payment card details in chat.",
     ),
 )
 
@@ -117,23 +127,23 @@ class AgentCacheSuite:
         return re.sub(r"\s+", " ", re.sub(r"[?!.,]+", "", text.strip().lower()))
 
     def get_semantic_reply(self, *, role: str, language: str, intent: str, message: str) -> dict[str, Any] | None:
-        if intent not in {"service_search", "general"}:
+        if role == "worker" or intent not in {"service_search", "general"}:
             return None
         norm = self._normalize_query(message)
         if len(norm) < 8:
             return None
         # Never semantically cache user-specific or mutating phrasing.
-        if any(w in norm for w in ("my booking", "my address", "cancel", "book ", "order ", "hire ", "schedule ")):
+        if any(w in norm for w in ("my booking", "my address", "my job", "cancel", "book ", "order ", "hire ", "schedule ")):
             return None
         key = hashlib.sha256(f"{role}:{language}:{intent}:{norm}".encode("utf-8")).hexdigest()[:24]
         return self.semantic.get(key)
 
     def set_semantic_reply(self, *, role: str, language: str, intent: str, message: str, payload: dict[str, Any]) -> None:
-        if intent not in {"service_search", "general"}:
-            return
+        if role == "worker" or intent not in {"service_search", "general"}:
+            return None
         norm = self._normalize_query(message)
-        if len(norm) < 8 or any(w in norm for w in ("my booking", "my address", "cancel", "book ", "order ", "hire ", "schedule ")):
-            return
+        if len(norm) < 8 or any(w in norm for w in ("my booking", "my address", "my job", "cancel", "book ", "order ", "hire ", "schedule ")):
+            return None
         key = hashlib.sha256(f"{role}:{language}:{intent}:{norm}".encode("utf-8")).hexdigest()[:24]
         self.semantic.set(key, payload)
 
@@ -184,8 +194,12 @@ class AgentCacheSuite:
 
 _COMPACT_SERVICE_KEYS = ("id", "name", "category", "base_price", "duration", "rating")
 _COMPACT_PROF_KEYS = ("id", "name", "category", "experience_years", "is_available", "location")
-_COMPACT_BOOKING_KEYS = ("id", "code", "service", "service_id", "status", "date", "address", "amount", "worker")
+_COMPACT_BOOKING_KEYS = (
+    "id", "code", "service", "service_id", "status", "date", "address", "amount",
+    "worker", "customer_name", "payment_status", "booking_otp_verified", "completion_otp_verified",
+)
 _COMPACT_ADDRESS_KEYS = ("id", "label", "address")
+_COMPACT_MESSAGE_KEYS = ("id", "sender_name", "sender_role", "message", "is_self", "created_at")
 
 
 def _pick(item: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
@@ -213,6 +227,14 @@ def prune_tool_payload_for_llm(
         if "saved_addresses" in data:
             addrs = [_pick(a, _COMPACT_ADDRESS_KEYS) for a in (data.get("saved_addresses") or [])[:4] if isinstance(a, dict)]
             compact["saved_addresses"] = addrs
+    elif tool_name == "get_my_jobs" and isinstance(data, dict):
+        compact = {
+            "is_available": bool(data.get("is_available")),
+            "verification_status": data.get("verification_status"),
+            "counts": data.get("counts") or {},
+            "earnings_completed": data.get("earnings_completed", 0),
+            "jobs": [_pick(j, _COMPACT_BOOKING_KEYS) for j in (data.get("jobs") or [])[:6] if isinstance(j, dict)],
+        }
     elif tool_name == "list_my_bookings" and isinstance(data, list):
         compact = [_pick(b, _COMPACT_BOOKING_KEYS) for b in data[:6] if isinstance(b, dict)]
     elif tool_name == "get_booking_details" and isinstance(data, dict):
@@ -223,8 +245,38 @@ def prune_tool_payload_for_llm(
             compact["latest_event"] = data["events"][-1].get("status") if isinstance(data["events"][-1], dict) else None
     elif tool_name == "get_user_addresses" and isinstance(data, list):
         compact = [_pick(a, _COMPACT_ADDRESS_KEYS) for a in data[:5] if isinstance(a, dict)]
-    elif tool_name in {"create_booking", "update_booking", "cancel_booking"} and isinstance(data, dict):
-        compact = _pick(data, _COMPACT_BOOKING_KEYS)
+    elif tool_name == "get_booking_messages" and isinstance(data, list):
+        compact = [_pick(m, _COMPACT_MESSAGE_KEYS) for m in data[-8:] if isinstance(m, dict)]
+    elif tool_name == "get_work_photos" and isinstance(data, list):
+        compact = [_pick(p, ("id", "phase", "caption", "materials_used", "url")) for p in data[:6] if isinstance(p, dict)]
+    elif tool_name == "get_worker_location" and isinstance(data, dict):
+        compact = _pick(data, ("booking_id", "latitude", "longitude", "accuracy_m", "updated_at", "status", "worker", "location"))
+    elif tool_name == "get_earnings_summary" and isinstance(data, dict):
+        summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
+        payouts = data.get("payouts") if isinstance(data.get("payouts"), list) else []
+        compact = {
+            "summary": summary,
+            "payouts": [_pick(p, ("id", "net_amount", "status", "period_label", "created_at")) for p in payouts[:4] if isinstance(p, dict)],
+        }
+    elif tool_name == "reschedule_booking" and isinstance(data, dict):
+        b = data.get("booking") if isinstance(data.get("booking"), dict) else data
+        compact = {"booking": _pick(b, _COMPACT_BOOKING_KEYS), "reschedule_fee_amount": data.get("reschedule_fee_amount", 0)}
+    elif tool_name in {"request_additional_charge", "decide_additional_charge"} and isinstance(data, dict):
+        compact = _pick(data, ("id", "booking_id", "description", "labour_amount", "requested_amount", "status", "decided_at"))
+    elif tool_name in {"set_worker_availability", "add_work_photo"} and isinstance(data, dict):
+        compact = _pick(data, ("id", "phase", "caption", "url", "is_available", "verification_status"))
+    elif tool_name == "get_payment_status" and isinstance(data, dict):
+        compact = _pick(
+            data,
+            ("status", "payment_status", "payment_method", "platform_fee_amount", "platform_fee_confirmed", "invoice_status", "invoice_number", "currency"),
+        )
+    elif tool_name == "get_invoice" and isinstance(data, dict):
+        compact = _pick(
+            data,
+            ("invoice_number", "booking_code", "service", "base_amount", "platform_fee_amount", "total_amount", "payment_status", "payment_method", "paid_at"),
+        )
+    elif tool_name in {"create_booking", "update_booking", "cancel_booking", "accept_job", "reject_job", "update_job_status", "complete_job", "get_booking_status"} and isinstance(data, dict):
+        compact = _pick(data, (*_COMPACT_BOOKING_KEYS, "scheduled_at", "next_step", "invoice_status", "message"))
 
     encoded = json.dumps(compact, ensure_ascii=False, separators=(",", ":"), default=str)
     if len(encoded) > limit:
