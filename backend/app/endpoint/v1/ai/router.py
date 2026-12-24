@@ -126,6 +126,8 @@ async def ai_chat(
         }
         if payload.thread_id:
             bow_payload["thread_id"] = payload.thread_id
+        if payload.location:
+            bow_payload["location"] = payload.location
         bow_res = await try_proxy_bow_chat(bow_payload, user, token, trace_headers)
         if bow_res is not None:
             return {

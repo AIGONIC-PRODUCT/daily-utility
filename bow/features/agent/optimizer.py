@@ -126,23 +126,28 @@ class AgentCacheSuite:
     def _normalize_query(text: str) -> str:
         return re.sub(r"\s+", " ", re.sub(r"[?!.,]+", "", text.strip().lower()))
 
+    @staticmethod
+    def _is_semantic_cacheable(*, role: str, intent: str, norm: str) -> bool:
+        if role != "customer" or intent != "service_search" or len(norm) < 8:
+            return False
+        blocked_terms = (
+            "my ", "my_", "book", "create", "update", "change", "modify",
+            "reschedule", "cancel", "confirm", "approve", "reject", "address",
+            "order", "hire", "schedule", "status", "track", "invoice",
+            "payment", "worker", "wc-",
+        )
+        return not any(term in norm for term in blocked_terms)
+
     def get_semantic_reply(self, *, role: str, language: str, intent: str, message: str) -> dict[str, Any] | None:
-        if role == "worker" or intent not in {"service_search", "general"}:
-            return None
         norm = self._normalize_query(message)
-        if len(norm) < 8:
-            return None
-        # Never semantically cache user-specific or mutating phrasing.
-        if any(w in norm for w in ("my booking", "my address", "my job", "cancel", "book ", "order ", "hire ", "schedule ")):
+        if not self._is_semantic_cacheable(role=role, intent=intent, norm=norm):
             return None
         key = hashlib.sha256(f"{role}:{language}:{intent}:{norm}".encode("utf-8")).hexdigest()[:24]
         return self.semantic.get(key)
 
     def set_semantic_reply(self, *, role: str, language: str, intent: str, message: str, payload: dict[str, Any]) -> None:
-        if role == "worker" or intent not in {"service_search", "general"}:
-            return None
         norm = self._normalize_query(message)
-        if len(norm) < 8 or any(w in norm for w in ("my booking", "my address", "my job", "cancel", "book ", "order ", "hire ", "schedule ")):
+        if not self._is_semantic_cacheable(role=role, intent=intent, norm=norm):
             return None
         key = hashlib.sha256(f"{role}:{language}:{intent}:{norm}".encode("utf-8")).hexdigest()[:24]
         self.semantic.set(key, payload)

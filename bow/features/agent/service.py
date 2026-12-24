@@ -784,7 +784,23 @@ class AgentService:
         res_booking = result.get("booking") if isinstance(result, dict) and isinstance(result.get("booking"), dict) else result
         code = res_booking.get("code") if isinstance(res_booking, dict) else None
         if pending.tool_name == "create_booking" and code:
-            reply = f"Your booking {code} is confirmed."
+            svc_label = res_booking.get("service_name") or res_booking.get("service") or ""
+            sched = res_booking.get("scheduled_at") or pending.arguments.get("scheduled_at") or ""
+            addr = res_booking.get("address") or pending.arguments.get("address") or ""
+            price_val = res_booking.get("base_amount") if res_booking.get("base_amount") is not None else res_booking.get("total_amount")
+            b_status = res_booking.get("status") or "pending"
+            details = [
+                part
+                for part in (
+                    f"Service: {svc_label}" if svc_label else "",
+                    f"Scheduled: {sched}" if sched else "",
+                    f"Address: {addr}" if addr else "",
+                    f"Pricing: INR {float(price_val):.0f}" if price_val is not None else "",
+                    f"Status: {b_status}" if b_status else "",
+                )
+                if part
+            ]
+            reply = f"Your booking {code} is confirmed." + (f" {' | '.join(details)}." if details else "")
         elif pending.tool_name == "reschedule_booking" and code:
             reply = f"Booking {code} has been rescheduled."
         elif pending.tool_name == "decide_additional_charge" and isinstance(result, dict):

@@ -34,6 +34,7 @@ class AgentUserContext:
     user_id: str
     name: str
     role: str
+    mobile: str | None = None
     organization_id: str | None = None
     is_verified: bool = False
     location_hint: str | None = None
@@ -245,6 +246,7 @@ async def build_agent_context(
         user_id=user_id,
         name=str(resolved_profile.get("name") or "User"),
         role=role,
+        mobile=resolved_profile.get("mobile"),
         organization_id=resolved_profile.get("organization_id"),
         is_verified=bool(resolved_profile.get("is_verified")),
         location_hint=location_hint,
@@ -515,7 +517,11 @@ def build_system_prompt(
 
     trusted_context: dict[str, Any] = {
         "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-        "user": {"name": ctx.name, "role": ctx.role},
+        "user": {
+            "name": ctx.name,
+            "role": ctx.role,
+            **({"mobile": ctx.mobile} if ctx.mobile else {}),
+        },
     }
     if ctx.location_hint:
         trusted_context["user"]["location"] = ctx.location_hint

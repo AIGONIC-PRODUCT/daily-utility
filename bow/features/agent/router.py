@@ -261,7 +261,7 @@ def classify_intent_and_sentiment(
             detected_category=category,
         )
 
-    if role != "worker" and (re.search(r"\b(book|order|hire|schedule|need a|send a)\b", cleaned) or category is not None):
+    if role != "worker" and (re.search(r"\b(book|booking|bookings|order|hire|schedule|need a|send a)\b", cleaned) or category is not None):
         return IntentSentimentResult(
             intent="booking_create",
             sentiment=sentiment,

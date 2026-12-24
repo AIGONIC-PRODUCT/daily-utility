@@ -145,6 +145,15 @@ class HelpChatbotTests(unittest.TestCase):
                 self.assertNotIn("in_progress", cross_customer.json()["reply"])
                 self.assertIn("own account", cross_customer.json()["reply"])
 
+                # 6. Guest asking to create a booking gets actionable sign-in / browse guidance instead of unrecognized fallback
+                guest_book = client.post(
+                    "/api/ai/chat",
+                    json={"message": "Create a booking for me", "history": [], "language": "en"},
+                )
+                self.assertEqual(guest_book.status_code, 200)
+                self.assertIn("sign in", guest_book.json()["reply"].lower())
+                self.assertTrue(any(a.get("path") == "/login" for a in guest_book.json().get("actions", [])))
+
 
 if __name__ == "__main__":
     unittest.main()

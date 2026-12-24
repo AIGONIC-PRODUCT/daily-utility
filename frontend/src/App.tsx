@@ -22,7 +22,7 @@ import { BottomSheet } from './components/ui/BottomSheet';
 import { ThemeToggle } from './components/ui/ThemeToggle';
 import { LanguageToggle } from './components/ui/LanguageToggle';
 import { HomeLiveLocationBar, TopLocationChip } from './components/ui/LiveLocationControl';
-import { startLiveLocationTracking } from './features/location/live-location-store';
+import { startLiveLocationTracking, useLiveLocationStore } from './features/location/live-location-store';
 import { SplashScreen } from './screens/SplashScreen';
 import { VoiceAssistantMode, type VoiceTurnResult } from './components/organisms/VoiceAssistantMode';
 import type { SavedAddress } from './components/organisms/ProfileAddresses';
@@ -2327,12 +2327,21 @@ type AssistantPendingAction = {
   action_id: string;
   tool_name: string;
   summary: string;
+  arguments?: Record<string, unknown>;
+};
+type AssistantUiCard = {
+  type: 'services' | 'booking' | 'confirmation' | 'bookings_list' | 'info';
+  title: string;
+  subtitle?: string;
+  items?: Array<Record<string, unknown>>;
+  actions?: string[];
 };
 type AssistantBubble = {
   from: 'you' | 'assistant';
   text: string;
   quickReplies?: string[];
   actions?: ChatAction[];
+  uiCard?: AssistantUiCard;
   pendingAction?: AssistantPendingAction;
   threadId?: string;
 };
@@ -2347,21 +2356,114 @@ const QUICK_HELP_OPTIONS = [
   'Contact Support',
 ];
 
+const AGENT_CUSTOMER_QUICK_OPTIONS = [
+  'Create a booking for me',
+  'My Bookings',
+  'Find a Service',
+  'Pricing Information',
+  'Track My Booking',
+  'Payment & Invoice',
+];
+
+const AGENT_WORKER_QUICK_OPTIONS = [
+  'Show my available jobs',
+  'Show my schedule',
+  'Show my earnings',
+  'Go online',
+];
+
+const AGENT_AGENCY_QUICK_OPTIONS = [
+  'Show pending bookings',
+  'Show pending workers',
+  'Show analytics summary',
+];
+
+const MUTATING_AGENT_TOOLS = new Set([
+  'create_booking',
+  'update_booking',
+  'reschedule_booking',
+  'cancel_booking',
+  'accept_job',
+  'reject_job',
+  'update_job_status',
+  'complete_job',
+  'request_additional_charge',
+  'decide_additional_charge',
+  'toggle_worker_availability',
+]);
+
 function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigate: () => void; onClose: () => void }) {
   useTranslation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const dialogRef = useRef<HTMLElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const initialWelcome: AssistantBubble = {
-    from: 'assistant',
-    text: `${tx('Hello! Welcome to Daily Utility. 👋')}\n${tx("I'm your service assistant. How can I help you today?")}`,
-    quickReplies: QUICK_HELP_OPTIONS.map((item) => tx(item)),
+  const isSignedInAgent = Boolean(user && getAccessToken());
+  const storageThreadKey = `worker-connect.assistant-thread:${user?.id || 'guest'}`;
+
+  const buildWelcomeBubble = (): AssistantBubble => {
+    const chips = !isSignedInAgent
+      ? QUICK_HELP_OPTIONS
+      : user?.role === 'worker'
+        ? AGENT_WORKER_QUICK_OPTIONS
+        : user?.role === 'agency'
+          ? AGENT_AGENCY_QUICK_OPTIONS
+          : AGENT_CUSTOMER_QUICK_OPTIONS;
+    return {
+      from: 'assistant',
+      text: `${tx('Hello! Welcome to Daily Utility. 👋')}\n${tx("I'm your service assistant. How can I help you today?")}`,
+      quickReplies: chips.map((item) => tx(item)),
+      ...(!isSignedInAgent ? { actions: [{ label: tx('Sign in to Book'), path: '/login' }] } : {}),
+    };
   };
-  const [messages, setMessages] = useState<AssistantBubble[]>([initialWelcome]);
+
+  const [messages, setMessages] = useState<AssistantBubble[]>(() => [buildWelcomeBubble()]);
   const [input, setInput] = useState('');
   const [voiceMode, setVoiceMode] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [threadId, setThreadId] = useState<string | null>(null);
+  const [threadId, setThreadId] = useState<string | null>(() => {
+    if (typeof sessionStorage === 'undefined' || !isSignedInAgent) return null;
+    return sessionStorage.getItem(storageThreadKey);
+  });
+
+  const persistThreadId = (nextThreadId: string | null) => {
+    setThreadId(nextThreadId);
+    if (typeof sessionStorage === 'undefined') return;
+    if (nextThreadId && isSignedInAgent) sessionStorage.setItem(storageThreadKey, nextThreadId);
+    else sessionStorage.removeItem(storageThreadKey);
+  };
+
+  useEffect(() => {
+    if (!isSignedInAgent || !threadId) return;
+    let cancelled = false;
+    api<{
+      messages?: Array<{ role?: string; content?: string }>;
+      pending_action?: AssistantPendingAction | null;
+    }>(`/agent/sessions/${encodeURIComponent(threadId)}/messages`)
+      .then((res) => {
+        if (cancelled) return;
+        const restored = (res.messages || [])
+          .filter((m) => (m.role === 'user' || m.role === 'assistant') && (m.content || '').trim())
+          .map((m, idx, arr): AssistantBubble => ({
+            from: m.role === 'user' ? 'you' : 'assistant',
+            text: String(m.content || '').trim(),
+            ...(idx === arr.length - 1 && m.role === 'assistant' && res.pending_action
+              ? { pendingAction: res.pending_action, threadId }
+              : {}),
+          }));
+        if (restored.length > 0) {
+          setMessages([buildWelcomeBubble(), ...restored]);
+        }
+      })
+      .catch(() => {
+        // Stale or missing thread on server — reset cleanly on next send.
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Only rehydrate when the dialog opens for a saved thread
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const previousFocus = document.activeElement as HTMLElement | null;
@@ -2393,6 +2495,27 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
     onNavigate();
   };
 
+  const invalidateAffectedQueries = (toolsUsed?: string[]) => {
+    if (!toolsUsed?.some((tool) => MUTATING_AGENT_TOOLS.has(tool))) return;
+    void queryClient.invalidateQueries({ queryKey: ['bookings'] });
+    void queryClient.invalidateQueries({ queryKey: ['worker-jobs'] });
+    void queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    void queryClient.invalidateQueries({ queryKey: ['wallet'] });
+  };
+
+  const liveLocationHint = (): string | undefined => {
+    const loc = useLiveLocationStore.getState();
+    if (loc.status !== 'active' || !loc.label || loc.label.startsWith('Detecting')) return undefined;
+    return (loc.detail ? `${loc.label}, ${loc.detail}` : loc.label).slice(0, 240);
+  };
+
+  const handleResetChat = () => {
+    if (busy) return;
+    persistThreadId(null);
+    setMessages([buildWelcomeBubble()]);
+    setInput('');
+  };
+
   const send = async (prompt = input): Promise<VoiceTurnResult> => {
     const text = prompt.trim();
     if (!text || busy) return { reply: '' };
@@ -2404,17 +2527,27 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
     setMessages((items) => [...items, { from: 'you', text }]);
     setInput('');
 
-    const localRoutes: [RegExp, string, string][] = [
-      [/(service|plumb|clean|electric|price)/i, 'services', 'Opening the service catalogue.'],
-      [/(booking|appointment|track|invoice)/i, 'bookings', 'Opening your bookings.'],
-      [/(profile|account|personal details)/i, 'profile', 'Opening your profile.'],
-      [/(notification|alert)/i, 'notifications', 'Opening your notifications.'],
-      [/(setting|language|dark mode)/i, 'settings', 'Opening your settings.'],
-      [/(worker job|my jobs|work opportunities)/i, 'jobs', 'Opening your work dashboard.'],
-    ];
-    const localRoute = localRoutes.find(([pattern]) => pattern.test(text));
-
     try {
+      const locationText = liveLocationHint();
+      const useAgentGateway = Boolean(user && getAccessToken());
+      const endpoint = useAgentGateway ? '/agent/chat' : '/ai/chat';
+      const bodyPayload: Record<string, unknown> = useAgentGateway
+        ? {
+            message: text,
+            language: i18n.language.split('-')[0],
+            mode: voiceMode ? 'voice' : 'text',
+            ...(threadId ? { thread_id: threadId } : {}),
+            ...(locationText ? { location: locationText } : {}),
+          }
+        : {
+            message: text,
+            history,
+            language: i18n.language.split('-')[0],
+            mode: voiceMode ? 'voice' : 'text',
+            ...(threadId ? { thread_id: threadId } : {}),
+            ...(locationText ? { location: locationText } : {}),
+          };
+
       const response = await api<{
         thread_id?: string;
         status?: string;
@@ -2423,21 +2556,20 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
         message?: string;
         quick_replies?: string[];
         actions?: ChatAction[];
+        ui_card?: AssistantUiCard | null;
+        tools_used?: string[];
         pending_action?: AssistantPendingAction | null;
         navigation?: { page?: string } | null;
         ai_used?: boolean;
-      }>('/ai/chat', {
+      }>(endpoint, {
         method: 'POST',
-        body: {
-          message: text,
-          history,
-          language: i18n.language.split('-')[0],
-          mode: voiceMode ? 'voice' : 'text',
-          ...(threadId ? { thread_id: threadId } : {}),
-        },
+        body: bodyPayload,
       });
       if (response.thread_id) {
-        setThreadId(response.thread_id);
+        persistThreadId(response.thread_id);
+      }
+      if (response.status === 'completed') {
+        invalidateAffectedQueries(response.tools_used);
       }
       const routePaths: Record<string, string> = {
         home: '/',
@@ -2464,12 +2596,13 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
           ? response.pending_action
           : undefined;
       setMessages((items) => [
-        ...items,
+        ...items.map((item) => (pendingAction ? item : { ...item, pendingAction: undefined })),
         {
           from: 'assistant',
           text: reply,
           quickReplies: response.quick_replies?.length ? response.quick_replies : undefined,
           actions,
+          uiCard: response.ui_card || undefined,
           pendingAction,
           threadId: resolvedThreadId,
         },
@@ -2480,32 +2613,18 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
       }
       return { reply, actions, navigated: false };
     } catch (cause) {
-      if (localRoute) {
-        const fallbackReply = tx(localRoute[2]);
-        setMessages((items) => [...items, { from: 'assistant', text: fallbackReply }]);
-        const localPaths: Record<string, string> = {
-          services: '/services',
-          bookings: '/bookings',
-          profile: '/profile',
-          notifications: '/notifications',
-          settings: '/settings',
-          jobs: '/jobs',
-        };
-        if (localRoute[1] !== 'jobs' || user?.role === 'worker') {
-          openPath(localPaths[localRoute[1]]);
-          return { reply: fallbackReply, navigated: true };
-        }
-        return { reply: fallbackReply, navigated: false };
-      }
       const message = cause instanceof Error ? cause.message : 'The assistant could not connect.';
-      const errReply = tx('I could not connect just now. Please try again or contact support for account-specific help.');
-      const errActions = [{ label: tx('Browse Services'), path: '/services' }];
+      const errReply = tx('The assistant is temporarily unavailable. Please try again in a moment, or browse Services and Bookings directly.');
+      const errActions = [
+        { label: tx('Browse Services'), path: '/services' },
+        ...(user ? [{ label: tx('My Bookings'), path: '/bookings' }] : [{ label: tx('Sign in'), path: '/login' }]),
+      ];
       setMessages((items) => [
         ...items,
         {
           from: 'assistant',
           text: errReply,
-          quickReplies: [tx('Service Categories'), tx('Contact Support')],
+          quickReplies: user ? AGENT_CUSTOMER_QUICK_OPTIONS.slice(0, 3).map((item) => tx(item)) : [tx('Service Categories'), tx('How to Book')],
           actions: errActions,
         },
       ]);
@@ -2528,8 +2647,11 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
     try {
       const response = await api<{
         thread_id?: string;
+        status?: string;
         reply?: string;
         actions?: ChatAction[];
+        ui_card?: AssistantUiCard | null;
+        tools_used?: string[];
       }>('/agent/confirm', {
         method: 'POST',
         body: {
@@ -2540,7 +2662,10 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
         },
       });
       if (response.thread_id) {
-        setThreadId(response.thread_id);
+        persistThreadId(response.thread_id);
+      }
+      if (decision === 'approve' && response.status !== 'degraded') {
+        invalidateAffectedQueries(response.tools_used?.length ? response.tools_used : [pendingAction.tool_name]);
       }
       const reply = response.reply || (decision === 'approve' ? tx('Confirmed.') : tx('Cancelled.'));
       setMessages((items) => [
@@ -2548,12 +2673,25 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
         {
           from: 'assistant',
           text: reply,
-          actions: response.actions?.length ? response.actions : (decision === 'approve' ? [{ label: tx('View bookings'), path: '/bookings' }] : undefined),
+          uiCard: response.ui_card || undefined,
+          actions: response.actions?.length
+            ? response.actions
+            : (decision === 'approve'
+                ? [{ label: tx(user?.role === 'worker' ? 'View jobs' : 'View bookings'), path: user?.role === 'worker' ? '/jobs' : '/bookings' }]
+                : undefined),
           threadId: response.thread_id || activeThread,
         },
       ]);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : tx('Could not complete confirmation. Please try again.');
+      setMessages((items) => [
+        ...items,
+        {
+          from: 'assistant',
+          text: `${tx('Could not complete this booking action:')} ${message}`,
+          threadId: activeThread,
+        },
+      ]);
       toast.error(message);
     } finally {
       setBusy(false);
@@ -2591,19 +2729,33 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
               </span>
             </div>
           </div>
-          <button
-            type="button"
-            className="assistant-close"
-            aria-label={tx('Close assistant')}
-            onClick={() => {
-              if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-                window.speechSynthesis.cancel();
-              }
-              onClose();
-            }}
-          >
-            <X size={18} />
-          </button>
+          <div className="assistant-topbar-actions">
+            {isSignedInAgent && messages.length > 1 && (
+              <button
+                type="button"
+                className="assistant-close"
+                aria-label={tx('New conversation')}
+                title={tx('New conversation')}
+                onClick={handleResetChat}
+                disabled={busy}
+              >
+                <RotateCcw size={16} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="assistant-close"
+              aria-label={tx('Close assistant')}
+              onClick={() => {
+                if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                  window.speechSynthesis.cancel();
+                }
+                onClose();
+              }}
+            >
+              <X size={18} />
+            </button>
+          </div>
         </header>
 
         {voiceMode ? (
@@ -2629,24 +2781,127 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
                       <div className="assistant-bot-stack">
                         <article className="assistant-reply-card">
                           <p>{message.text}</p>
+                          {message.uiCard?.items && message.uiCard.items.length > 0 && (
+                            <div className="assistant-ui-card">
+                              {message.uiCard.title && <strong className="assistant-ui-card-title">{message.uiCard.title}</strong>}
+                              {message.uiCard.type === 'services' && (
+                                <div className="assistant-ui-list">
+                                  {message.uiCard.items.slice(0, 4).map((svc, idx) => {
+                                    const svcId = svc.id as number | string | undefined;
+                                    const svcName = String(svc.name || 'Service');
+                                    const svcCat = String(svc.category || '');
+                                    const svcPrice = svc.base_price !== undefined ? `₹${Number(svc.base_price).toLocaleString('en-IN')}` : '';
+                                    return (
+                                      <div className="assistant-ui-item" key={String(svcId ?? idx)}>
+                                        <div className="assistant-ui-item-meta">
+                                          <b>{svcName}</b>
+                                          <small>{[svcCat, svcPrice, svc.duration ? String(svc.duration) : ''].filter(Boolean).join(' · ')}</small>
+                                        </div>
+                                        <div className="assistant-ui-item-actions">
+                                          <button
+                                            type="button"
+                                            className="assistant-action-btn"
+                                            disabled={busy}
+                                            onClick={() => void send(`Book ${svcName}`)}
+                                          >
+                                            {tx('Book')}
+                                          </button>
+                                          {svcId !== undefined && (
+                                            <button
+                                              type="button"
+                                              className="assistant-action-btn"
+                                              onClick={() => openPath(`/service/${svcId}`)}
+                                            >
+                                              {tx('View')}
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              {message.uiCard.type === 'bookings_list' && (
+                                <div className="assistant-ui-list">
+                                  {message.uiCard.items.slice(0, 4).map((bk, idx) => {
+                                    const bkId = String(bk.id || '');
+                                    const bkCode = String(bk.code || bkId || 'Booking');
+                                    const bkService = String(bk.service_name || bk.service || 'Service');
+                                    const bkStatus = String(bk.status || '');
+                                    const bkDate = bk.scheduled_at ? new Date(String(bk.scheduled_at)).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+                                    const canModify = ['pending', 'assigned', 'accepted'].includes(bkStatus);
+                                    return (
+                                      <div className="assistant-ui-item" key={bkId || idx}>
+                                        <div className="assistant-ui-item-meta">
+                                          <b>{bkCode} · {bkService}</b>
+                                          <small>{[bkStatus, bkDate].filter(Boolean).join(' · ')}</small>
+                                        </div>
+                                        <div className="assistant-ui-item-actions">
+                                          {bkId && (
+                                            <button type="button" className="assistant-action-btn" onClick={() => openPath(`/booking/${bkId}`)}>
+                                              {tx('Open')}
+                                            </button>
+                                          )}
+                                          {canModify && (
+                                            <button
+                                              type="button"
+                                              className="assistant-action-btn"
+                                              disabled={busy}
+                                              onClick={() => void send(`Cancel booking ${bkCode}`)}
+                                            >
+                                              {tx('Cancel')}
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              {message.uiCard.type === 'booking' && (() => {
+                                const bk = message.uiCard.items[0] || {};
+                                const bkId = String(bk.id || '');
+                                const bkCode = String(bk.code || bkId || 'Booking');
+                                const bkStatus = String(bk.status || '');
+                                return (
+                                  <div className="assistant-ui-item">
+                                    <div className="assistant-ui-item-meta">
+                                      <b>{bkCode}</b>
+                                      <small>{[bkStatus, bk.address ? String(bk.address) : ''].filter(Boolean).join(' · ')}</small>
+                                    </div>
+                                    {bkId && (
+                                      <div className="assistant-ui-item-actions">
+                                        <button type="button" className="assistant-action-btn" onClick={() => openPath(`/booking/${bkId}`)}>
+                                          {tx('Open Booking')}
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+                            </div>
+                          )}
                           {message.pendingAction && (
-                            <div className="assistant-action-links">
-                              <button
-                                type="button"
-                                className="assistant-action-btn"
-                                disabled={busy}
-                                onClick={() => void handleConfirmationDecision(index, message.pendingAction!, 'approve', message.threadId)}
-                              >
-                                {tx('Confirm')}
-                              </button>
-                              <button
-                                type="button"
-                                className="assistant-action-btn"
-                                disabled={busy}
-                                onClick={() => void handleConfirmationDecision(index, message.pendingAction!, 'reject', message.threadId)}
-                              >
-                                {tx('Cancel')}
-                              </button>
+                            <div className="assistant-confirm-box">
+                              <small>{message.pendingAction.summary}</small>
+                              <div className="assistant-action-links">
+                                <button
+                                  type="button"
+                                  className="assistant-action-btn is-primary"
+                                  disabled={busy}
+                                  onClick={() => void handleConfirmationDecision(index, message.pendingAction!, 'approve', message.threadId)}
+                                >
+                                  {tx('Confirm')}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="assistant-action-btn"
+                                  disabled={busy}
+                                  onClick={() => void handleConfirmationDecision(index, message.pendingAction!, 'reject', message.threadId)}
+                                >
+                                  {tx('Cancel')}
+                                </button>
+                              </div>
                             </div>
                           )}
                           {message.actions && message.actions.length > 0 && (

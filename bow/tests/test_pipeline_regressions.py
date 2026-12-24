@@ -261,6 +261,31 @@ async def run_regressions() -> None:
                 else:
                     assert out.content == "I found a plumbing service for you."
         print("[PASS] GeminiLiveChatModel bidiGenerateContent conversion and tool/text turns verified")
+
+        # Regression: 'Create a booking for me' routes to booking_create (never 'general') and never leaks via global semantic cache
+        from features.agent.router import classify_intent_and_sentiment
+        from features.agent.optimizer import AgentCacheSuite
+
+        create_intent = classify_intent_and_sentiment("Create a booking for me")
+        assert create_intent.intent == "booking_create", f"Expected booking_create, got {create_intent}"
+        cache_suite = AgentCacheSuite()
+        cache_suite.set_semantic_reply(
+            role="customer",
+            language="en",
+            intent=create_intent.intent,
+            message="Create a booking for me",
+            payload={"reply": "leaky reply"},
+        )
+        cache_suite.set_semantic_reply(
+            role="customer",
+            language="en",
+            intent="general",
+            message="Create a booking for me",
+            payload={"reply": "leaky reply"},
+        )
+        assert cache_suite.get_semantic_reply(role="customer", language="en", intent="booking_create", message="Create a booking for me") is None
+        assert cache_suite.get_semantic_reply(role="customer", language="en", intent="general", message="Create a booking for me") is None
+        print("[PASS] Intent routing & semantic cache privacy guards verified")
     finally:
         bow_settings.service_auth_secret = orig_secret
         with SessionLocal() as db:

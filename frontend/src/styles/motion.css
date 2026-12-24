@@ -249,6 +249,12 @@
   box-shadow: 0 0 0 2px rgb(52 211 153 / 0.28);
 }
 
+.assistant-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .assistant-close {
   width: 34px;
   height: 34px;
@@ -364,6 +370,85 @@
 
 .assistant-action-btn:hover {
   border-color: var(--color-primary);
+}
+
+.assistant-action-btn.is-primary {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: #ffffff;
+}
+
+.assistant-ui-card {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border-soft);
+  display: grid;
+  gap: 8px;
+}
+
+.assistant-ui-card-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-muted);
+}
+
+.assistant-ui-list {
+  display: grid;
+  gap: 6px;
+}
+
+.assistant-ui-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border-soft);
+  background: var(--color-surface-alt);
+}
+
+.assistant-ui-item-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.assistant-ui-item-meta b {
+  font-size: 12px;
+  color: var(--color-navy);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-ui-item-meta small {
+  font-size: 11px;
+  color: var(--color-muted);
+}
+
+.assistant-ui-item-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.assistant-confirm-box {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--color-mint);
+  display: grid;
+  gap: 6px;
+}
+
+.assistant-confirm-box small {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-primary-deep);
 }
 
 .assistant-listen-btn {

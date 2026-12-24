@@ -298,6 +298,7 @@ class AIChatRequest(BaseModel):
     language: Literal["en", "ta", "hi"] = "en"
     thread_id: str | None = Field(default=None, max_length=120)
     mode: Literal["text", "voice"] = "text"
+    location: str | None = Field(default=None, max_length=240)
 
 
 class AgentChatGatewayRequest(BaseModel):

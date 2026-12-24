@@ -563,6 +563,42 @@ def _database_support_reply(db: Session, message: str, user_context: dict | None
             "model": None,
         }
 
+    # 4b. Direct booking creation/modification requests when AI agent is not active or user is signed out
+    if any(k in lowered for k in ("create booking", "create a booking", "make a booking", "new booking", "book for me", "book a ", "book by yourself", "mcp tool", "cancel booking", "update booking", "reschedule")):
+        if user_context is None:
+            reply = _t(
+                language,
+                "Please sign in first so I can create, update, or track bookings directly for you—or browse our active services right now.",
+                "நேரடியாக முன்பதிவு செய்ய அல்லது மாற்ற, முதலில் உங்கள் கணக்கில் உள்நுழையவும்—அல்லது சேவைகளைப் பார்க்கவும்.",
+                "सीधे बुकिंग बनाने या बदलने के लिए पहले साइन इन करें—या अभी हमारी सेवाएँ देखें।",
+            )
+            return {
+                "reply": reply,
+                "quick_replies": [_t(language, "Find a Service", "சேவையைத் தேடு", "सेवा खोजें"), _t(language, "Pricing Information", "விலை விவரம்", "कीमत जानकारी")],
+                "actions": [
+                    {"label": _t(language, "Sign in", "உள்நுழைய", "साइन इन करें"), "path": "/login"},
+                    {"label": _t(language, "Browse Services", "சேவைகளைப் பார்க்க", "सेवाएँ देखें"), "path": "/services"},
+                ],
+                "ai_used": False,
+                "model": None,
+            }
+        reply = _t(
+            language,
+            "To create or update a booking right now, pick a service from our catalogue (or open your Bookings page to reschedule/cancel).",
+            "இப்போது முன்பதிவு செய்ய சேவைப் பட்டியலிலிருந்து ஒன்றைத் தேர்ந்தெடுக்கவும், அல்லது முன்பதிவு பக்கத்தில் மாற்றவும்.",
+            "अभी बुकिंग बनाने के लिए कैटलॉग से सेवा चुनें, या बदलाव के लिए अपनी बुकिंग खोलें।",
+        )
+        return {
+            "reply": reply,
+            "quick_replies": [_t(language, "Service Categories", "சேவை வகைகள்", "सेवा श्रेणियाँ"), _t(language, "Track My Booking", "முன்பதிவைக் கண்காணி", "बुकिंग ट्रैक करें")],
+            "actions": [
+                {"label": _t(language, "Browse Services", "சேவைகளைப் பார்க்க", "सेवाएँ देखें"), "path": "/services"},
+                {"label": _t(language, "My Bookings", "என் முன்பதிவுகள்", "मेरी बुकिंग"), "path": "/bookings"},
+            ],
+            "ai_used": False,
+            "model": None,
+        }
+
     # 5. Pricing query (checks live Service table prices!)
     is_price_query = any(k in lowered for k in ("price", "cost", "rate", "pricing", "how much", "charges", "fee", "விலை", "கட்டண", "कीमत", "दर"))
     matched_cat = _match_category(lowered, categories)
