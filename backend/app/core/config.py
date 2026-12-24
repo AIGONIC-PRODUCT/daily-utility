@@ -71,6 +71,15 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    @field_validator("upload_dir", mode="before")
+    @classmethod
+    def use_writable_vercel_upload_dir(cls, value: str) -> str:
+        if os.getenv("VERCEL") == "1":
+            configured_path = Path(str(value))
+            if not configured_path.is_absolute() or not configured_path.is_relative_to("/tmp"):
+                return "/tmp/worker-connect-uploads"
+        return str(value)
+
     @field_validator("database_url", mode="before")
     @classmethod
     def normalize_database_url(cls, value: str) -> str:
