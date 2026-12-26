@@ -52,10 +52,10 @@ class _PlanBookingInput(BaseModel):
 
 
 class _SearchCatalogInput(BaseModel):
-    query: str = Field(description="Keywords for service or worker category")
+    query: str = Field(description="Keywords for service or worker category, or 'all' to list all active services")
     category: str | None = Field(default=None, description="Optional category filter")
     location: str | None = Field(default=None, description="Optional location filter")
-    limit: int = Field(default=5, ge=1, le=10)
+    limit: int = Field(default=10, ge=1, le=20)
 
 
 class _EmptyInput(BaseModel):

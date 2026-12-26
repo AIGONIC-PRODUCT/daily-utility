@@ -1,3 +1,4 @@
+import re
 from typing import Any
 
 from sqlalchemy import MetaData, Table, func, select
@@ -34,6 +35,20 @@ _TERM_SYNONYMS: dict[str, tuple[str, ...]] = {
 }
 
 
+_BROAD_CATALOG_TERMS: frozenset[str] = frozenset({
+    "all", "any", "available", "browse", "catalog", "catalogue",
+    "categories", "category", "do", "every", "everything", "find",
+    "list", "me", "menu", "offer", "options", "search", "service",
+    "services", "show", "what", "you",
+})
+
+
+def _extract_search_terms(query: str | None) -> list[str]:
+    """Tokenize search text and ignore generic catalog words so broad queries list active services."""
+    raw_terms = re.findall(r"[a-z0-9]+", (query or "").casefold())
+    return [term for term in raw_terms if term not in _BROAD_CATALOG_TERMS]
+
+
 def _term_matches(term: str, haystack: str) -> bool:
     if term in haystack:
         return True
@@ -51,7 +66,7 @@ def query_services_and_professionals_sync(
     query: str,
     category: str | None = None,
     location: str | None = None,
-    limit: int = 5,
+    limit: int = 10,
 ) -> dict[str, Any]:
     """Run a single-round-trip read-only catalog + approved professionals query."""
     if SessionLocal is None:
@@ -64,7 +79,7 @@ def query_services_and_professionals_sync(
     profiles_t = tables["worker_profiles"]
 
     bounded_limit = max(1, min(limit, 20))
-    terms = [t for t in query.casefold().split() if t]
+    terms = _extract_search_terms(query)
 
     with SessionLocal() as db:
         rating_subq = (

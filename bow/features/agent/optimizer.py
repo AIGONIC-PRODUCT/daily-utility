@@ -254,8 +254,10 @@ def prune_tool_payload_for_llm(
     limit = max_chars or settings.token_budget_tool_result_max_chars
     compact: Any = data
 
-    if tool_name in {"plan_booking_context", "find_services_and_professionals"} and isinstance(data, dict):
-        services = [_pick(s, _COMPACT_SERVICE_KEYS) for s in (data.get("services") or [])[:5] if isinstance(s, dict)]
+    if isinstance(data, dict) and data.get("error"):
+        compact = {"error": str(data["error"])}
+    elif tool_name in {"plan_booking_context", "find_services_and_professionals"} and isinstance(data, dict):
+        services = [_pick(s, _COMPACT_SERVICE_KEYS) for s in (data.get("services") or [])[:10] if isinstance(s, dict)]
         pros = [_pick(p, _COMPACT_PROF_KEYS) for p in (data.get("professionals") or [])[:5] if isinstance(p, dict)]
         compact = {"services": services, "professionals": pros}
         if "saved_addresses" in data:

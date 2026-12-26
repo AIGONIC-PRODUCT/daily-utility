@@ -316,6 +316,22 @@ async def run_regressions() -> None:
             remote_after = await fresh_svc.get_thread_state(uid, ta_turn.thread_id)
             assert remote_after["last_status"] == "completed"
 
+        # Verify tool payload pruner preserves explicit tool errors and passes up to 10 services
+        import json
+        from features.agent.optimizer import prune_tool_payload_for_llm
+
+        pruned_err, _ = prune_tool_payload_for_llm("find_services_and_professionals", {"error": "Backend offline"})
+        assert '"error":"Backend offline"' in pruned_err
+        many_svcs = {
+            "services": [
+                {"id": i, "name": f"Svc {i}", "category": "Cat", "worker_category": "Cat", "base_price": 100}
+                for i in range(1, 8)
+            ],
+            "professionals": [],
+        }
+        pruned_catalog, _ = prune_tool_payload_for_llm("find_services_and_professionals", many_svcs)
+        assert len(json.loads(pruned_catalog)["services"]) == 7
+
         # Production GatewayAuthASGIMiddleware fails closed even if SERVICE_AUTH_SECRET is empty
         orig_env = bow_settings.app_env
         bow_settings.app_env = "production"

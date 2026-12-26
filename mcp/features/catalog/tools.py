@@ -20,7 +20,7 @@ def register_catalog_tools(mcp: FastMCP) -> None:
         query: str,
         category: str | None = None,
         location: str | None = None,
-        limit: int = 5,
+        limit: int = 10,
     ) -> dict[str, Any]:
         """Search active services and matching approved professionals in one call."""
         started = time.perf_counter()
