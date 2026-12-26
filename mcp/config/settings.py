@@ -61,7 +61,9 @@ class Settings(BaseSettings):
             return ""
         if "://" not in raw:
             scheme = "http://" if raw.startswith(("127.0.0.1", "localhost")) else "https://"
-            return f"{scheme}{raw}"
+            raw = f"{scheme}{raw}"
+        if raw.lower().endswith("/api"):
+            raw = raw[:-4].rstrip("/")
         return raw
 
     @property

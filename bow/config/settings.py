@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -86,13 +86,15 @@ class Settings(BaseSettings):
 
     @field_validator("backend_url", "mcp_server_url", mode="before")
     @classmethod
-    def normalize_service_urls(cls, value: str) -> str:
+    def normalize_service_urls(cls, value: str, info: ValidationInfo) -> str:
         raw = str(value or "").strip().rstrip("/")
         if not raw:
             return ""
         if "://" not in raw:
             scheme = "http://" if raw.startswith(("127.0.0.1", "localhost")) else "https://"
-            return f"{scheme}{raw}"
+            raw = f"{scheme}{raw}"
+        if info.field_name == "backend_url" and raw.lower().endswith("/api"):
+            raw = raw[:-4].rstrip("/")
         return raw
 
     @property

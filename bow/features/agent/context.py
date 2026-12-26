@@ -458,6 +458,7 @@ _CUSTOMER_STATIC_RULES = (
     "You are BOW Customer Agent for Daily utility (home services & bookings).\n"
     "Rules:\n"
     "- Never fabricate prices, workers, locations, invoices, or bookings; rely strictly on tools/context.\n"
+    "- If any tool returns an error, report the failure honestly and never claim empty results or zero bookings.\n"
     "- Reuse context/summary facts before calling read tools again; avoid duplicate tool calls.\n"
     "- Call `plan_booking_context` first when booking if service_id or address is unknown; ask one short question for missing service, ISO-8601 time, or address.\n"
     "- Use `get_booking_status`, `get_worker_location`, `decide_additional_charge`, `get_work_photos`, `get_payment_status`, `get_invoice`, `review_worker`, and message tools across the booking lifecycle.\n"
