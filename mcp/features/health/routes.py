@@ -46,22 +46,29 @@ def register_health_routes(mcp: FastMCP) -> None:
                 },
             )
 
-        try:
-            resp = await get_backend_client().get("/api/health", params={"shallow": "true"}, timeout=2.5)
-            backend_ok = resp.status_code == 200
-        except httpx.HTTPError as exc:
-            logger.warning("MCP /health backend probe failed (%s: %s) url=%s", type(exc).__name__, exc, settings.backend_url)
-            backend_ok = False
+        backend_error: str | None = None
+        if not settings.backend_url:
+            backend_error = "BACKEND_URL is not configured"
+        else:
+            try:
+                resp = await get_backend_client().get("/api/health", params={"shallow": "true"}, timeout=6.0)
+                backend_ok = resp.status_code == 200
+                if not backend_ok:
+                    backend_error = f"HTTP {resp.status_code}"
+            except httpx.HTTPError as exc:
+                logger.warning("MCP /health backend probe failed (%s: %s) url=%s", type(exc).__name__, exc, settings.backend_url)
+                backend_ok = False
+                backend_error = type(exc).__name__
 
         status_label = "ok" if (db_ok and backend_ok) else "degraded"
         http_code = 200 if db_ok else 503
-        return JSONResponse(
-            status_code=http_code,
-            content={
-                "status": status_label,
-                "service": settings.mcp_logfire_service_name,
-                "stateless_http": True,
-                "database": "connected" if db_ok else "unavailable",
-                "backend": "connected" if backend_ok else "unavailable",
-            },
-        )
+        payload: dict = {
+            "status": status_label,
+            "service": settings.mcp_logfire_service_name,
+            "stateless_http": True,
+            "database": "connected" if db_ok else "unavailable",
+            "backend": "connected" if backend_ok else "unavailable",
+        }
+        if backend_error:
+            payload["backend_error"] = backend_error
+        return JSONResponse(status_code=http_code, content=payload)
