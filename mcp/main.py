@@ -60,7 +60,7 @@ http_app = mcp.http_app(
     stateless_http=True,
 )
 init_config(app=http_app)
-app = RequestDebugASGIMiddleware(AuthASGIMiddleware(http_app, exempt_paths={"/health"}))
+app = RequestDebugASGIMiddleware(AuthASGIMiddleware(http_app, exempt_paths={"/health", "/docs", "/redoc", "/openapi.json"}))
 
 
 def main() -> None:
