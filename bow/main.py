@@ -59,7 +59,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="BOW Agent Service", version=settings.logfire_service_version, lifespan=lifespan)
 init_config(app=app)
-app.add_middleware(GatewayAuthASGIMiddleware, exempt_paths={"/health"})
+app.add_middleware(GatewayAuthASGIMiddleware, exempt_paths={"/health", "/docs", "/redoc", "/openapi.json"})
 app.add_middleware(RequestDebugASGIMiddleware)
 app.include_router(health_router)
 app.include_router(mcp_bridge_router)
