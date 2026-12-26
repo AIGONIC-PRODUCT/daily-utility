@@ -135,6 +135,10 @@ async def ai_chat(
                 "ai_used": bow_res.get("status") != "degraded",
                 "workflow": "bow_agent",
             }
+        print(
+            "[Daily Utility API AI Fallback] Authenticated /api/ai/chat fell back to local support handler because BOW is unavailable or unconfigured",
+            flush=True,
+        )
 
     context = _user_chat_context(db, user)
     history = [item.model_dump() for item in payload.history]

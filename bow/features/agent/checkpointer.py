@@ -1,4 +1,5 @@
 import json
+import os
 from typing import Any
 
 import anyio
@@ -44,10 +45,11 @@ class CheckpointManager:
 
         try:
             logger.debug("Opening PostgreSQL AsyncConnectionPool for LangGraph checkpointer...")
+            pool_max = 2 if os.getenv("VERCEL") == "1" else 10
             pool = AsyncConnectionPool(
                 conninfo=conninfo,
                 min_size=1,
-                max_size=10,
+                max_size=pool_max,
                 timeout=5.0,
                 open=False,
                 kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, "connect_timeout": 5},

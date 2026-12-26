@@ -345,6 +345,23 @@ class MessagePipelineTests(unittest.TestCase):
             self.assertFalse(health_res.json()["bow"]["reachable"])
             self.assertIn("BOW_URL", health_res.json()["bow"]["error"])
 
+    def test_production_startup_rejects_default_or_weak_jwt_secret(self):
+        from app.main import validate_production_security
+
+        with patch.object(settings, "app_env", "production"), \
+             patch.object(settings, "jwt_secret", "change-this-development-secret-before-deployment"):
+            with self.assertRaises(RuntimeError):
+                validate_production_security()
+
+        with patch.object(settings, "app_env", "production"), \
+             patch.object(settings, "jwt_secret", "short-secret"):
+            with self.assertRaises(RuntimeError):
+                validate_production_security()
+
+        with patch.object(settings, "app_env", "production"), \
+             patch.object(settings, "jwt_secret", "a-strong-production-secret-at-least-32-bytes"):
+            validate_production_security()
+
 
 if __name__ == "__main__":
     unittest.main()

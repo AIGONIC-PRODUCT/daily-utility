@@ -2659,6 +2659,7 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
           action_id: pendingAction.action_id,
           decision,
           mode: voiceMode ? 'voice' : 'text',
+          language: i18n.language.split('-')[0],
         },
       });
       if (response.thread_id) {

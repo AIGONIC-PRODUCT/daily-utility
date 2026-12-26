@@ -275,10 +275,11 @@ async def run_all_tests() -> None:
         assert direct_backend_no_svc.status_code == 401, f"Backend should reject mcp_token without X-Service-Token: {direct_backend_no_svc.status_code}"
         print("[PASS] Auth: Missing, expired, invalid-sig, wrong-aud, and missing X-Service-Token rejected")
 
-        # 1d. User A creates a booking; spoofed user_id in arguments MUST be ignored
+        # 1d. Direct /mcp/call blocks mutating booking tools (409) so confirmation gate cannot be bypassed;
+        # User A creates booking via Backend with Idempotency-Key (spoofed customer_id in payload ignored)
         sched = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
         idem_key = f"idem-{uuid4().hex}"
-        create_res = httpx.post(
+        blocked_res = httpx.post(
             f"{BOW_URL}/mcp/call",
             headers=bow_headers(token_a),
             json={
@@ -289,19 +290,39 @@ async def run_all_tests() -> None:
                     "address": "123 Anna Nagar, Chennai",
                     "instructions": "Kitchen sink leak",
                     "idempotency_key": idem_key,
-                    "user_id": uid_b,  # Spoof attempt
                 },
             },
             timeout=10.0,
         )
-        assert create_res.status_code == 200, create_res.text
-        booking_a = create_res.json()["result"]
-        created_booking_ids.append(booking_a["id"])
-        assert booking_a["customer_id"] == uid_a, "Spoofed user_id must never be trusted!"
+        assert blocked_res.status_code == 409, f"Expected 409 on direct mutating /mcp/call: {blocked_res.status_code} {blocked_res.text}"
 
-        # 1e. User B cannot read, update, or cancel User A's booking
+        create_res = httpx.post(
+            f"{BACKEND_URL}/api/bookings",
+            headers={"Authorization": f"Bearer {token_a}", "Idempotency-Key": idem_key},
+            json={
+                "service_id": service_id,
+                "booking_type": "scheduled",
+                "scheduled_at": sched,
+                "address": "123 Anna Nagar, Chennai",
+                "instructions": "Kitchen sink leak",
+                "customer_id": uid_b,  # Spoof attempt
+            },
+            timeout=10.0,
+        )
+        assert create_res.status_code == 201, create_res.text
+        booking_a = create_res.json()
+        created_booking_ids.append(booking_a["id"])
+        assert booking_a["customer_id"] == uid_a, "Spoofed customer_id must never be trusted!"
+
+        # 1e. User B cannot read via MCP or modify User A's booking
+        r_b_read = httpx.post(
+            f"{BOW_URL}/mcp/call",
+            headers=bow_headers(token_b),
+            json={"tool_name": "get_booking_details", "arguments": {"booking_id": booking_a["id"]}},
+            timeout=10.0,
+        )
+        assert r_b_read.status_code == 400, f"User B should be blocked on get_booking_details: {r_b_read.status_code} {r_b_read.text}"
         for tool_name, args in [
-            ("get_booking_details", {"booking_id": booking_a["id"]}),
             ("update_booking", {"booking_id": booking_a["id"], "address": "Hacked Address"}),
             ("cancel_booking", {"booking_id": booking_a["id"], "reason": "Unauthorized"}),
         ]:
@@ -311,29 +332,33 @@ async def run_all_tests() -> None:
                 json={"tool_name": tool_name, "arguments": args},
                 timeout=10.0,
             )
-            assert r_b.status_code == 400, f"User B should be blocked on {tool_name}: {r_b.status_code} {r_b.text}"
+            assert r_b.status_code == 409, f"Direct /mcp/call mutation should return 409 on {tool_name}: {r_b.status_code} {r_b.text}"
+        r_b_patch = httpx.patch(
+            f"{BACKEND_URL}/api/bookings/{booking_a['id']}",
+            headers={"Authorization": f"Bearer {token_b}"},
+            json={"address": "Hacked Address"},
+            timeout=10.0,
+        )
+        assert r_b_patch.status_code in (403, 404), f"User B should be blocked on PATCH booking: {r_b_patch.status_code}"
 
         # 1f. Organization A vs Organization B isolation (including agency admins!)
         create_org_a = httpx.post(
-            f"{BOW_URL}/mcp/call",
-            headers=bow_headers(token_org_a),
+            f"{BACKEND_URL}/api/bookings",
+            headers={"Authorization": f"Bearer {token_org_a}", "Idempotency-Key": f"idem-{uuid4().hex}"},
             json={
-                "tool_name": "create_booking",
-                "arguments": {
-                    "service_id": service_id,
-                    "scheduled_at": sched,
-                    "address": "Org A Office, Chennai",
-                    "idempotency_key": f"idem-{uuid4().hex}",
-                },
+                "service_id": service_id,
+                "booking_type": "scheduled",
+                "scheduled_at": sched,
+                "address": "Org A Office, Chennai",
             },
             timeout=10.0,
         )
-        assert create_org_a.status_code == 200, create_org_a.text
-        booking_org_a = create_org_a.json()["result"]
+        assert create_org_a.status_code == 201, create_org_a.text
+        booking_org_a = create_org_a.json()
         created_booking_ids.append(booking_org_a["id"])
         assert booking_org_a["organization_id"] == org_a
 
-        # Agency B cannot see or cancel Org A's booking, while Agency A can see it
+        # Agency B cannot see Org A's booking, while Agency A can see it via MCP
         r_ag_b = httpx.post(
             f"{BOW_URL}/mcp/call",
             headers=bow_headers(token_agency_b),
@@ -353,22 +378,19 @@ async def run_all_tests() -> None:
         # 2. Session & Idempotency Tests
         # 2a. Retry same create_booking with same idempotency_key -> NO duplicate created
         dup_res = httpx.post(
-            f"{BOW_URL}/mcp/call",
-            headers=bow_headers(token_a),
+            f"{BACKEND_URL}/api/bookings",
+            headers={"Authorization": f"Bearer {token_a}", "Idempotency-Key": idem_key},
             json={
-                "tool_name": "create_booking",
-                "arguments": {
-                    "service_id": service_id,
-                    "scheduled_at": sched,
-                    "address": "123 Anna Nagar, Chennai",
-                    "instructions": "Kitchen sink leak",
-                    "idempotency_key": idem_key,
-                },
+                "service_id": service_id,
+                "booking_type": "scheduled",
+                "scheduled_at": sched,
+                "address": "123 Anna Nagar, Chennai",
+                "instructions": "Kitchen sink leak",
             },
             timeout=10.0,
         )
-        assert dup_res.status_code == 200, dup_res.text
-        assert dup_res.json()["result"]["id"] == booking_a["id"], "Idempotency retry created duplicate booking!"
+        assert dup_res.status_code == 201, dup_res.text
+        assert dup_res.json()["id"] == booking_a["id"], "Idempotency retry created duplicate booking!"
 
         # 2b. Restart MCP server mid-flight -> BOW automatically reconnects without session error
         stop_process(mcp_proc)
@@ -393,29 +415,28 @@ async def run_all_tests() -> None:
         assert any(b["id"] == booking_a["id"] for b in after_restart.json()["result"])
         print("[PASS] Session & Idempotency: Safe recovery after MCP restart + zero duplicate bookings")
 
-        # 3. Concurrency test on booking modification
+        # 3. Concurrency test on booking modification + cancel
         async with httpx.AsyncClient(timeout=10.0) as ac:
-            t1 = ac.post(
-                f"{BOW_URL}/mcp/call",
-                headers=bow_headers(token_a),
-                json={"tool_name": "update_booking", "arguments": {"booking_id": booking_a["id"], "instructions": "Update 1"}},
+            t1 = ac.patch(
+                f"{BACKEND_URL}/api/bookings/{booking_a['id']}",
+                headers={"Authorization": f"Bearer {token_a}"},
+                json={"instructions": "Update 1"},
             )
-            t2 = ac.post(
-                f"{BOW_URL}/mcp/call",
-                headers=bow_headers(token_a),
-                json={"tool_name": "update_booking", "arguments": {"booking_id": booking_a["id"], "instructions": "Update 2"}},
+            t2 = ac.patch(
+                f"{BACKEND_URL}/api/bookings/{booking_a['id']}",
+                headers={"Authorization": f"Bearer {token_a}"},
+                json={"instructions": "Update 2"},
             )
             r1, r2 = await asyncio.gather(t1, t2)
             assert r1.status_code == 200 and r2.status_code == 200, (r1.text, r2.text)
 
-        # Cancel booking cleanly
         c_res = httpx.post(
-            f"{BOW_URL}/mcp/call",
-            headers=bow_headers(token_a),
-            json={"tool_name": "cancel_booking", "arguments": {"booking_id": booking_a["id"], "reason": "Test complete"}},
+            f"{BACKEND_URL}/api/bookings/{booking_a['id']}/cancel",
+            headers={"Authorization": f"Bearer {token_a}"},
+            json={"reason": "Test complete"},
             timeout=10.0,
         )
-        assert c_res.status_code == 200 and c_res.json()["result"]["status"] == "cancelled", c_res.text
+        assert c_res.status_code == 200 and c_res.json()["status"] == "cancelled", c_res.text
         print("[PASS] Database & Concurrency: Concurrent updates and transactional cancel succeeded")
 
         # 4. Distributed Tracing & Gateway E2E test (Client -> Backend -> Bow -> MCP -> Backend)

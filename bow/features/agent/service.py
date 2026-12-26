@@ -1,4 +1,3 @@
-from collections import OrderedDict
 import inspect
 import time
 from typing import Any, Callable
@@ -81,13 +80,6 @@ class AgentService:
         )
         self._graph = build_agent_graph(self._checkpoint_mgr.checkpointer)
         self._llm_factory = llm_factory
-        self._thread_meta: OrderedDict[str, dict[str, Any]] = OrderedDict()
-
-    def _set_thread_meta(self, scoped_thread: str, status: str) -> None:
-        self._thread_meta[scoped_thread] = {"status": status, "model": settings.gemini_model}
-        self._thread_meta.move_to_end(scoped_thread)
-        while len(self._thread_meta) > 1000:
-            self._thread_meta.popitem(last=False)
 
     @property
     def using_postgres_checkpointer(self) -> bool:
@@ -108,17 +100,19 @@ class AgentService:
     async def get_thread_state(self, user_id: str, thread_id: str) -> dict[str, Any]:
         scoped = f"{user_id}:{thread_id}"
         pending = await self._pending_store.get(scoped)
-        meta = self._thread_meta.get(scoped, {})
+        sess_data = await self._conv_store.get_session_with_messages(scoped)
+        sess = sess_data.get("session") if sess_data else None
         snapshot = await self._graph.aget_state({"configurable": {"thread_id": scoped}})
-        message_count = len((snapshot.values or {}).get("messages", [])) if snapshot else 0
+        ckpt_count = len((snapshot.values or {}).get("messages", [])) if snapshot else 0
+        db_count = int(sess.get("message_count") or 0) if sess else 0
         return {
             "thread_id": thread_id,
             "has_pending_action": pending is not None,
             "pending_action": pending.model_dump() if pending else None,
-            "message_count": message_count,
+            "message_count": max(ckpt_count, db_count),
             "checkpointer": "postgres" if self.using_postgres_checkpointer else "memory",
-            "last_status": meta.get("status"),
-            "last_model": meta.get("model", settings.gemini_model),
+            "last_status": sess.get("status") if sess else None,
+            "last_model": (sess.get("last_model") if sess else None) or settings.gemini_model,
         }
 
     async def list_user_sessions(self, user_id: str, limit: int = 20) -> list[dict[str, Any]]:
@@ -288,7 +282,6 @@ class AgentService:
                     config={"configurable": {"thread_id": scoped_thread}},
                 )
                 latency_ms = round((time.perf_counter() - started) * 1000, 2)
-                self._set_thread_meta(scoped_thread, "completed")
                 fast_card = UICard(
                     type="info",
                     title=f"Welcome, {ctx.name}",
@@ -371,7 +364,6 @@ class AgentService:
                 cached_tools = list(semantic_hit_payload.get("tools_used") or [])
                 await self._record_turn(scoped_thread, request.message, cached_reply)
                 latency_ms = round((time.perf_counter() - started) * 1000, 2)
-                self._set_thread_meta(scoped_thread, "completed")
                 token_usage = {
                     "input_tokens": 0,
                     "output_tokens": 0,
@@ -508,7 +500,6 @@ class AgentService:
                     user_message=request.message,
                 )
                 await self._record_turn(scoped_thread, request.message, degraded.reply)
-                self._set_thread_meta(scoped_thread, degraded.status)
                 if session_row:
                     await self._conv_store.record_turn(
                         session_id=session_row["id"],
@@ -641,7 +632,6 @@ class AgentService:
                     task_succeeded=True,
                 )
 
-            self._set_thread_meta(scoped_thread, status_val)
             logfire.info(
                 "bow.agent.message_completed",
                 user_id=ctx.user_id,
@@ -698,9 +688,10 @@ class AgentService:
             thread_id=request.thread_id,
             organization_id=None,
             mode=request.mode,
-            language="en",
+            language=request.language,
             model=settings.gemini_model,
         )
+        resolved_lang = request.language or (session_row.get("language") if session_row else None) or "en"
         pending = await self._pending_store.get(scoped_thread)
         logger.debug(
             "handle_confirmation user=%s thread=%s action_id=%s decision=%s has_pending=%s",
@@ -716,10 +707,12 @@ class AgentService:
 
         if request.decision == "reject":
             await self._pending_store.delete(scoped_thread)
-            reply = "Okay, I cancelled that action and made no changes."
+            reply = {
+                "ta": "சரி, அந்தச் செயலை ரத்து செய்துவிட்டேன்; எந்த மாற்றமும் செய்யப்படவில்லை.",
+                "hi": "ठीक है, मैंने वह कार्रवाई रद्द कर दी है और कोई बदलाव नहीं किया गया है।",
+            }.get(resolved_lang, "Okay, I cancelled that action and made no changes.")
             user_note = request.note.strip() or "Reject action"
             await self._record_turn(scoped_thread, user_note, reply)
-            self._set_thread_meta(scoped_thread, "completed")
             reject_card = UICard(type="info", title="Action Cancelled", subtitle=pending.summary)
             if session_row:
                 await self._conv_store.record_turn(
@@ -730,7 +723,7 @@ class AgentService:
                     status="completed",
                     model=settings.gemini_model,
                     mode=request.mode,
-                    language="en",
+                    language=resolved_lang,
                     request_id=get_request_id(),
                     intent=intent_info.intent if intent_info else "reject",
                     sentiment=intent_info.sentiment if intent_info else "neutral",
@@ -804,25 +797,51 @@ class AgentService:
                 )
                 if part
             ]
-            reply = f"Your booking {code} is confirmed." + (f" {' | '.join(details)}." if details else "")
+            if resolved_lang == "ta":
+                reply = f"உங்கள் முன்பதிவு {code} உறுதி செய்யப்பட்டது." + (f" {' | '.join(details)}." if details else "")
+            elif resolved_lang == "hi":
+                reply = f"आपकी बुकिंग {code} की पुष्टि हो गई है।" + (f" {' | '.join(details)}." if details else "")
+            else:
+                reply = f"Your booking {code} is confirmed." + (f" {' | '.join(details)}." if details else "")
         elif pending.tool_name == "reschedule_booking" and code:
-            reply = f"Booking {code} has been rescheduled."
+            reply = {
+                "ta": f"முன்பதிவு {code} மறுஅட்டவணை செய்யப்பட்டது.",
+                "hi": f"बुकिंग {code} का समय बदल दिया गया है।",
+            }.get(resolved_lang, f"Booking {code} has been rescheduled.")
         elif pending.tool_name == "decide_additional_charge" and isinstance(result, dict):
-            reply = f"Additional charge request has been {result.get('status', 'updated')}."
+            charge_status = result.get("status", "updated")
+            reply = {
+                "ta": f"கூடுதல் கட்டணக் கோரிக்கை {charge_status}.",
+                "hi": f"अतिरिक्त शुल्क अनुरोध {charge_status} हो गया है।",
+            }.get(resolved_lang, f"Additional charge request has been {charge_status}.")
         elif pending.tool_name == "cancel_booking" and code:
-            reply = f"Booking {code} has been cancelled."
+            reply = {
+                "ta": f"முன்பதிவு {code} ரத்து செய்யப்பட்டது.",
+                "hi": f"बुकिंग {code} रद्द कर दी गई है।",
+            }.get(resolved_lang, f"Booking {code} has been cancelled.")
         elif pending.tool_name == "accept_job" and code:
-            reply = f"You have accepted job {code}."
+            reply = {
+                "ta": f"பணி {code}-ஐ ஏற்றுக்கொண்டீர்கள்.",
+                "hi": f"आपने कार्य {code} स्वीकार कर लिया है।",
+            }.get(resolved_lang, f"You have accepted job {code}.")
         elif pending.tool_name == "reject_job" and code:
-            reply = f"Job {code} has been declined."
+            reply = {
+                "ta": f"பணி {code} நிராகரிக்கப்பட்டது.",
+                "hi": f"कार्य {code} अस्वीकार कर दिया गया है।",
+            }.get(resolved_lang, f"Job {code} has been declined.")
         elif code:
-            reply = f"Booking {code} has been updated."
+            reply = {
+                "ta": f"முன்பதிவு {code} புதுப்பிக்கப்பட்டது.",
+                "hi": f"बुकिंग {code} अपडेट हो गई है।",
+            }.get(resolved_lang, f"Booking {code} has been updated.")
         else:
-            reply = "Your requested action is complete."
+            reply = {
+                "ta": "நீங்கள் கேட்ட செயல் நிறைவடைந்தது.",
+                "hi": "आपका अनुरोधित कार्य पूरा हो गया है।",
+            }.get(resolved_lang, "Your requested action is complete.")
 
         user_note = request.note.strip() or "Confirm action"
         await self._record_turn(scoped_thread, user_note, reply)
-        self._set_thread_meta(scoped_thread, "completed")
         confirm_card = build_ui_card(result, None)
         if session_row:
             await self._conv_store.record_turn(
@@ -833,7 +852,7 @@ class AgentService:
                 status="completed",
                 model=settings.gemini_model,
                 mode=request.mode,
-                language="en",
+                language=resolved_lang,
                 request_id=get_request_id(),
                 intent=intent_info.intent if intent_info else "confirm",
                 sentiment=intent_info.sentiment if intent_info else "neutral",

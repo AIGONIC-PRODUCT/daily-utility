@@ -22,8 +22,21 @@ app.add_middleware(
 app.include_router(api_v1_router)
 
 
+_DEFAULT_DEV_JWT_SECRET = "change-this-development-secret-before-deployment"
+
+
+def validate_production_security() -> None:
+    """Refuse to start in production with the placeholder or weak JWT secret."""
+    if settings.app_env.lower() != "production":
+        return
+    secret = (settings.jwt_secret or "").strip()
+    if not secret or secret == _DEFAULT_DEV_JWT_SECRET or len(secret.encode("utf-8")) < 32:
+        raise RuntimeError("Production startup blocked: configure a strong JWT_SECRET (>= 32 bytes).")
+
+
 @app.on_event("startup")
 def startup() -> None:
+    validate_production_security()
     Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
     Base.metadata.create_all(bind=engine)
     migrate_existing_schema()

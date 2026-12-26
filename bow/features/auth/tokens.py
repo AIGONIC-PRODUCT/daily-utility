@@ -105,7 +105,7 @@ class GatewayAuthASGIMiddleware:
             key.decode("latin-1").lower(): value.decode("latin-1")
             for key, value in scope.get("headers", [])
         }
-        if settings.service_auth_secret:
+        if settings.service_auth_secret or settings.app_env.lower() == "production":
             set_request_stage("auth.verify_gateway_service_token")
             try:
                 verify_backend_service_token(raw_headers.get("x-service-token"))

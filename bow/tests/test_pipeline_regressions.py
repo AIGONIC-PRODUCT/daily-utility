@@ -286,6 +286,47 @@ async def run_regressions() -> None:
         assert cache_suite.get_semantic_reply(role="customer", language="en", intent="booking_create", message="Create a booking for me") is None
         assert cache_suite.get_semantic_reply(role="customer", language="en", intent="general", message="Create a booking for me") is None
         print("[PASS] Intent routing & semantic cache privacy guards verified")
+
+        # Regression: DB-backed get_thread_state survives across fresh AgentService instances + Tamil confirm localized
+        svc_ta = AgentService(llm_factory=StagedLLM)
+        with patch.object(mcp_client, "fetch_user_profile", new=AsyncMock(return_value=profile)), \
+             patch.object(mcp_client, "call_tool", new=AsyncMock(side_effect=lambda name, args, tok: (
+                 {"id": "b-ta-1", "code": "WC-TA-001", "status": "pending", "service_name": "Plumbing", "address": "10 Anna Nagar", "base_amount": 299}
+                 if name == "create_booking" else []
+             ))):
+            ta_turn = await svc_ta.handle_message(
+                AgentChatRequest(message="book a plumber", language="ta"),
+                "tok-ta",
+            )
+            created_threads.append(f"{uid}:{ta_turn.thread_id}")
+            assert ta_turn.status == "awaiting_confirmation"
+            # Fresh instance (no in-memory _thread_meta) still reads last_status from Postgres
+            fresh_svc = AgentService(llm_factory=StagedLLM)
+            remote_state = await fresh_svc.get_thread_state(uid, ta_turn.thread_id)
+            assert remote_state["has_pending_action"] is True
+            assert remote_state["last_status"] == "awaiting_confirmation"
+            assert remote_state["last_model"] == bow_settings.gemini_model
+
+            # Confirmation without passing language preserves Tamil thread language
+            ta_confirm = await fresh_svc.handle_confirmation(
+                AgentConfirmRequest(thread_id=ta_turn.thread_id, action_id=ta_turn.pending_action.action_id, decision="approve"),
+                "tok-ta",
+            )
+            assert "உங்கள் முன்பதிவு WC-TA-001 உறுதி செய்யப்பட்டது." in ta_confirm.reply
+            remote_after = await fresh_svc.get_thread_state(uid, ta_turn.thread_id)
+            assert remote_after["last_status"] == "completed"
+
+        # Production GatewayAuthASGIMiddleware fails closed even if SERVICE_AUTH_SECRET is empty
+        orig_env = bow_settings.app_env
+        bow_settings.app_env = "production"
+        bow_settings.service_auth_secret = ""
+        try:
+            with TestClient(bow_main.app) as prod_client:
+                unauth_resp = prod_client.post("/agent/chat", json={"message": "hi"})
+                assert unauth_resp.status_code == 401
+        finally:
+            bow_settings.app_env = orig_env
+        print("[PASS] Multi-instance DB thread state, Tamil confirmation, and production auth fail-closed verified")
     finally:
         bow_settings.service_auth_secret = orig_secret
         with SessionLocal() as db:

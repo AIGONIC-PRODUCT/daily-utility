@@ -138,7 +138,7 @@ class ConversationStore:
         thread_id: str,
         organization_id: str | None,
         mode: str,
-        language: str,
+        language: str | None,
         model: str,
     ) -> dict[str, Any] | None:
         db = self._get_db()
@@ -152,18 +152,20 @@ class ConversationStore:
                 )
             ).mappings().first()
             if row:
+                resolved_language = language or row["language"] or "en"
                 db.execute(
                     conversation_session_table.update()
                     .where(conversation_session_table.c.id == row["id"])
-                    .values(mode=mode, language=language, updated_at=now)
+                    .values(mode=mode, language=resolved_language, updated_at=now)
                 )
                 db.commit()
                 updated = _session_dict(row)
                 updated["mode"] = mode
-                updated["language"] = language
+                updated["language"] = resolved_language
                 return updated
 
             session_id = str(uuid4())
+            resolved_language = language or "en"
             payload = {
                 "id": session_id,
                 "scoped_thread_id": scoped_thread_id,
@@ -171,7 +173,7 @@ class ConversationStore:
                 "thread_id": thread_id,
                 "organization_id": organization_id,
                 "mode": mode,
-                "language": language,
+                "language": resolved_language,
                 "status": "active",
                 "rolling_summary": "",
                 "summary_through_seq": 0,

@@ -17,6 +17,7 @@ class AgentConfirmRequest(BaseModel):
     decision: Literal["approve", "reject"]
     mode: Literal["text", "voice"] = "text"
     note: str = Field(default="", max_length=500)
+    language: Literal["en", "ta", "hi"] | None = None
 
 
 class PendingAction(BaseModel):
