@@ -287,20 +287,6 @@ class ComplaintUpdate(BaseModel):
     resolution_note: str = Field(default="", max_length=2000)
 
 
-class ChatMessage(BaseModel):
-    role: Literal["user", "assistant"]
-    content: str = Field(min_length=1, max_length=4000)
-
-
-class AIChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=4000)
-    history: list[ChatMessage] = Field(default_factory=list, max_length=20)
-    language: Literal["en", "ta", "hi"] = "en"
-    thread_id: str | None = Field(default=None, max_length=120)
-    mode: Literal["text", "voice"] = "text"
-    location: str | None = Field(default=None, max_length=240)
-
-
 class AgentChatGatewayRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     thread_id: str | None = Field(default=None, max_length=120)
@@ -316,18 +302,6 @@ class AgentConfirmGatewayRequest(BaseModel):
     mode: Literal["text", "voice"] = "text"
     note: str = Field(default="", max_length=500)
     language: Literal["en", "ta", "hi"] | None = None
-
-
-class AISearchRequest(BaseModel):
-    query: str = Field(min_length=1, max_length=500)
-    limit: int = Field(default=5, ge=1, le=10)
-    latitude: float | None = Field(default=None, ge=-90, le=90)
-    longitude: float | None = Field(default=None, ge=-180, le=180)
-
-
-class AIPriceEstimateRequest(BaseModel):
-    service_id: int
-    items_count: int = Field(default=1, ge=1, le=10)
 
 
 class OtpSendResponse(BaseModel):

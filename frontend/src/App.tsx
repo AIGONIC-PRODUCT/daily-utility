@@ -454,7 +454,7 @@ function Services() {
   if(!q.trim())return;
   addRecentSearch(q.trim());
   setSearching(true);
-  try{const result=await api<{results:Service[];summary:string;ai_used:boolean}>('/ai/search',{method:'POST',body:{query:q,limit:8}});setAiResults(result.results);setSummary(result.summary);}
+  try{const results=await api<Service[]>(`/services?q=${encodeURIComponent(q.trim())}`);setAiResults(results.slice(0,8));setSummary(results.length?tx('Matching services from the current catalogue.'):tx('No matching services found in the catalogue.'));}
   catch(cause){
     const needle=q.toLowerCase();
     setAiResults(catalogServices.filter((service)=>`${service.name} ${tx(service.name)} ${service.category} ${tx(service.category)} ${service.description} ${tx(service.description)}`.toLowerCase().includes(needle)));
@@ -2519,34 +2519,37 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
   const send = async (prompt = input): Promise<VoiceTurnResult> => {
     const text = prompt.trim();
     if (!text || busy) return { reply: '' };
-    const history = messages
-      .slice(1)
-      .slice(-12)
-      .map((message) => ({ role: message.from === 'you' ? ('user' as const) : ('assistant' as const), content: message.text }));
-    setBusy(true);
     setMessages((items) => [...items, { from: 'you', text }]);
     setInput('');
 
+    if (!user || !getAccessToken()) {
+      const signInReply = tx('Please sign in to chat with the Daily Utility BOW assistant.');
+      const signInActions: ChatAction[] = [
+        { label: tx('Sign in'), path: '/login' },
+        { label: tx('Browse Services'), path: '/services' },
+      ];
+      setMessages((items) => [
+        ...items,
+        {
+          from: 'assistant',
+          text: signInReply,
+          actions: signInActions,
+        },
+      ]);
+      return { reply: signInReply, actions: signInActions };
+    }
+
+    setBusy(true);
+
     try {
       const locationText = liveLocationHint();
-      const useAgentGateway = Boolean(user && getAccessToken());
-      const endpoint = useAgentGateway ? '/agent/chat' : '/ai/chat';
-      const bodyPayload: Record<string, unknown> = useAgentGateway
-        ? {
-            message: text,
-            language: i18n.language.split('-')[0],
-            mode: voiceMode ? 'voice' : 'text',
-            ...(threadId ? { thread_id: threadId } : {}),
-            ...(locationText ? { location: locationText } : {}),
-          }
-        : {
-            message: text,
-            history,
-            language: i18n.language.split('-')[0],
-            mode: voiceMode ? 'voice' : 'text',
-            ...(threadId ? { thread_id: threadId } : {}),
-            ...(locationText ? { location: locationText } : {}),
-          };
+      const bodyPayload: Record<string, unknown> = {
+        message: text,
+        language: i18n.language.split('-')[0],
+        mode: voiceMode ? 'voice' : 'text',
+        ...(threadId ? { thread_id: threadId } : {}),
+        ...(locationText ? { location: locationText } : {}),
+      };
 
       const response = await api<{
         thread_id?: string;
@@ -2561,7 +2564,7 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
         pending_action?: AssistantPendingAction | null;
         navigation?: { page?: string } | null;
         ai_used?: boolean;
-      }>(endpoint, {
+      }>('/agent/chat', {
         method: 'POST',
         body: bodyPayload,
       });

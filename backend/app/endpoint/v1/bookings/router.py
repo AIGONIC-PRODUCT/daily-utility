@@ -7,7 +7,6 @@ import hmac
 import re
 from secrets import token_urlsafe
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from app.ai import classify_complaint
 from app.core.dependencies import AUTH_COOKIE_NAME
 from app.endpoint.v1.shared import *
 from app.endpoint.v1.shared import (
@@ -1151,6 +1150,17 @@ def mark_booking_messages_read(
     return {"unread_count": 0}
 
 
+def _classify_complaint(description: str) -> str:
+    text = description.casefold()
+    if any(word in text for word in ("charge", "bill", "invoice", "refund", "overcharge", "price", "payment", "cash")):
+        return "Billing & Charges"
+    if any(word in text for word in ("late", "delay", "rude", "behav", "no-show", "absent", "didn't arrive")):
+        return "Punctuality & Conduct"
+    if any(word in text for word in ("damage", "broken", "unsafe", "leak again", "not working", "incomplete", "quality")):
+        return "Service Quality"
+    return "General Support"
+
+
 @router.post(f"{settings.api_prefix}/complaints", status_code=201)
 def create_complaint(payload: ComplaintCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     against_id = payload.against_user_id
@@ -1160,7 +1170,7 @@ def create_complaint(payload: ComplaintCreate, db: Session = Depends(get_db), us
         booking_id = booking.id
         if not against_id:
             against_id = booking.worker_id if user.id == booking.customer_id else booking.customer_id
-    classification = classify_complaint(payload.description)
+    classification = _classify_complaint(payload.description)
     row = Complaint(
         booking_id=booking_id,
         reporter_id=user.id,

@@ -12,7 +12,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
-from app.ai import search_services, support_reply
 from app.core.config import settings
 from app.core.dependencies import AUTH_COOKIE_NAME, get_current_user, get_db, get_optional_user, require_roles
 from app.core.security import create_access_token, hash_password, new_otp, otp_hash, verify_otp_hash, verify_password, decode_access_token
@@ -28,7 +27,7 @@ from app.models import (
 )
 from app.realtime import booking_sockets
 from app.schemas import (
-    AIChatRequest, AISearchRequest, AddressCreate, AssignmentRequest, BookingCancellationRequest,
+    AddressCreate, AssignmentRequest, BookingCancellationRequest,
     BookingCreate, BookingRescheduleRequest, ChargeCreate, ChargeDecision, EmailCheckRequest,
     LoginPasswordRequest, LocationUpdate, OtpSendRequest, OtpSendResponse, OtpVerifyRequest,
     ProfileUpdate, RegisterRequest, ReviewCreate, StatusRequest, UserStatusUpdate,

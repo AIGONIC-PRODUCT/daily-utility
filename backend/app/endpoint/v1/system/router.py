@@ -15,7 +15,7 @@ async def health(shallow: bool = False, db: Session = Depends(get_db)):
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
     if shallow:
-        return {"status": "ok", "database": "connected", "ai_configured": settings.ai_enabled}
+        return {"status": "ok", "database": "connected"}
 
     bow_status: dict = {
         "reachable": False,
@@ -37,6 +37,5 @@ async def health(shallow: bool = False, db: Session = Depends(get_db)):
     return {
         "status": "ok",
         "database": "connected",
-        "ai_configured": settings.ai_enabled,
         "bow": bow_status,
     }

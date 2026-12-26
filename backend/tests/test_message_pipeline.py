@@ -168,58 +168,33 @@ class MessagePipelineTests(unittest.TestCase):
         self.assertEqual(can.status_code, 200, can.text)
         self.assertEqual(can.json()["status"], "cancelled")
 
-    def test_ai_chat_handles_expired_token_and_support_graph_errors(self):
-        # Expired/invalid token on optional auth endpoint must not crash with 401
-        res = self.client.post(
-            "/api/ai/chat",
-            headers={"Authorization": "Bearer not-a-valid-jwt"},
-            json={"message": "hello", "language": "ta"},
-        )
-        self.assertEqual(res.status_code, 200, res.text)
-        self.assertFalse(res.json()["ai_used"])
+    def test_backend_uses_persistent_bow_gateway_only(self):
+        # Legacy backend AI endpoints are removed
+        removed = self.client.post("/api/ai/chat", json={"message": "hello", "language": "ta"})
+        self.assertIn(removed.status_code, {404, 405})
 
-        # Configured support_graph failure degrades gracefully instead of 500
-        failing_graph = Mock()
-        failing_graph.invoke.side_effect = RuntimeError("Upstream LLM timeout")
-        with patch.object(settings, "ai_base_url", "http://llm.test"), \
-             patch.object(settings, "ai_model", "test-model"), \
-             patch("app.support_graph.build_support_graph", return_value=failing_graph):
-            res2 = self.client.post(
-                "/api/ai/chat",
-                json={"message": "hello", "language": "en"},
-            )
-            self.assertEqual(res2.status_code, 200, res2.text)
-            self.assertFalse(res2.json()["ai_used"])
-            self.assertIn("unavailable", res2.json()["reply"].lower())
+        # Unauthenticated /api/agent/chat is rejected
+        unauth = self.client.post("/api/agent/chat", json={"message": "hi"})
+        self.assertEqual(unauth.status_code, 401)
 
-    def test_ai_chat_relays_authenticated_user_to_bow_with_fallback(self):
-        with patch("app.endpoint.v1.ai.router.try_proxy_bow_chat", new=AsyncMock(return_value={
+        with patch.object(settings, "bow_url", "http://bow.test"), \
+             patch("app.endpoint.v1.agent.router._proxy_bow_http", new=AsyncMock(return_value={
             "thread_id": "thr-123",
             "status": "completed",
             "mode": "text",
             "reply": "BOW handled your message.",
             "spoken_text": "BOW handled your message.",
-            "model": "gemini-test",
+            "model": "gemini-4-live",
         })):
             res = self.client.post(
-                "/api/ai/chat",
+                "/api/agent/chat",
                 headers={"Authorization": f"Bearer {self.token_1}"},
                 json={"message": "hi"},
             )
             self.assertEqual(res.status_code, 200, res.text)
             body = res.json()
-            self.assertEqual(body["workflow"], "bow_agent")
+            self.assertEqual(body["status"], "completed")
             self.assertEqual(body["thread_id"], "thr-123")
-
-        # When BOW is unreachable (returns None), falls back cleanly to support_reply
-        with patch("app.endpoint.v1.ai.router.try_proxy_bow_chat", new=AsyncMock(return_value=None)):
-            res_fb = self.client.post(
-                "/api/ai/chat",
-                headers={"Authorization": f"Bearer {self.token_1}"},
-                json={"message": "hi"},
-            )
-            self.assertEqual(res_fb.status_code, 200, res_fb.text)
-            self.assertIn("reply", res_fb.json())
 
     def test_booking_socket_hub_publish_is_safe_during_concurrent_disconnect(self):
         hub = BookingSocketHub()
@@ -269,7 +244,7 @@ class MessagePipelineTests(unittest.TestCase):
                 "model": "gemini-4-live",
             })) as mock_proxy:
                 chat_res = self.client.post(
-                    "/api/ai/chat",
+                    "/api/agent/chat",
                     json={"message": "book a plumber", "thread_id": "thr-cookie-1", "mode": "voice", "language": "en"},
                 )
                 self.assertEqual(chat_res.status_code, 200, chat_res.text)
@@ -342,6 +317,7 @@ class MessagePipelineTests(unittest.TestCase):
 
             health_res = self.client.get("/api/health")
             self.assertEqual(health_res.status_code, 200)
+            self.assertNotIn("ai_configured", health_res.json())
             self.assertFalse(health_res.json()["bow"]["reachable"])
             self.assertIn("BOW_URL", health_res.json()["bow"]["error"])
 

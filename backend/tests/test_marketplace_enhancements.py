@@ -8,7 +8,6 @@ from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from app.ai import search_services
 from app.core.config import settings
 from app.core.dependencies import get_db
 from app.db.session import Base
@@ -68,18 +67,16 @@ class MarketplaceEnhancementsTests(unittest.TestCase):
             self.assertNotIn("subscription", text)
             self.assertNotIn("home care", text)
 
-    def test_tamil_and_tanglish_ai_search_detects_plumbing_leakage(self):
-        res = search_services(self.db, "En veetla water leakage irukku", 5)
-        self.assertEqual(res["detected_intent"]["category"], "Plumbing")
-        self.assertEqual(res["detected_intent"]["subcategory"], "Pipe Leakage")
-        self.assertEqual(res["detected_intent"]["language_detected"], "ta")
-        self.assertTrue(any("Pipe" in item["name"] or "Plumb" in item["category"] for item in res["results"]))
-        self.assertIsNotNone(res["price_estimate"])
+    def test_catalog_search_and_legacy_ai_endpoints_removed(self):
+        from app.endpoint.v1.services.router import list_services
 
-    def test_ai_image_detection_endpoint_is_removed(self):
+        results = list_services(q="pipe leakage", location=None, latitude=None, longitude=None, db=self.db)
+        self.assertTrue(any("Pipe" in item["name"] or "Plumb" in item["category"] for item in results))
+
         with TestClient(app) as client:
-            res = client.post("/api/ai/detect-service")
-            self.assertIn(res.status_code, {404, 405})
+            for path in ("/api/ai/detect-service", "/api/ai/chat", "/api/ai/search", "/api/ai/config"):
+                res = client.post(path) if path != "/api/ai/config" else client.get(path)
+                self.assertIn(res.status_code, {404, 405}, path)
 
     def test_multi_service_batch_booking_and_otp_completion_and_payouts(self):
         plumbing = self.db.scalar(select(Service).where(Service.worker_category == "Plumbing"))

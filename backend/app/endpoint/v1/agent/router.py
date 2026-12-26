@@ -101,30 +101,6 @@ async def _proxy_bow_http(
     return resp.json()
 
 
-async def try_proxy_bow_chat(
-    payload: dict[str, Any],
-    user: User,
-    user_token: str,
-    trace_headers: dict[str, str] | None = None,
-) -> dict[str, Any] | None:
-    """Forward an authenticated chat turn to BOW if configured and reachable; otherwise return None."""
-    if not settings.bow_url or not settings.service_auth_secret:
-        return None
-    try:
-        return await _proxy_bow_http(
-            "POST",
-            "/agent/chat",
-            user,
-            user_token,
-            json_body=payload,
-            trace_headers=trace_headers,
-        )
-    except HTTPException as exc:
-        if exc.status_code >= 500:
-            return None
-        raise
-
-
 @router.post(f"{settings.api_prefix}/agent/chat")
 async def agent_chat_gateway(
     payload: AgentChatGatewayRequest,

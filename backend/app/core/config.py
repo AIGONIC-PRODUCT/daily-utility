@@ -58,11 +58,6 @@ class Settings(BaseSettings):
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""
     razorpay_live_payments_enabled: bool = False
-    ai_base_url: str = ""
-    ai_api_key: str = ""
-    ai_model: str = ""
-    ai_timeout_seconds: int = 45
-    ai_temperature: float = 0.2
 
     model_config = SettingsConfigDict(
         env_file=str(BACKEND_DIR / ".env"),
@@ -112,10 +107,6 @@ class Settings(BaseSettings):
         if self.app_env.lower() in {"development", "test"}:
             return r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?|capacitor://localhost|ionic://localhost)$"
         return r"^(https?://localhost(:\d+)?|capacitor://localhost|ionic://localhost)$"
-
-    @property
-    def ai_enabled(self) -> bool:
-        return bool(self.ai_base_url and self.ai_model)
 
     @property
     def test_logins_enabled(self) -> bool:

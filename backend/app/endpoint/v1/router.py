@@ -4,7 +4,6 @@ from fastapi import APIRouter
 
 from app.endpoint.v1.agency.router import router as agency_router
 from app.endpoint.v1.agent.router import router as agent_router
-from app.endpoint.v1.ai.router import router as ai_router
 from app.endpoint.v1.auth.router import router as auth_router
 from app.endpoint.v1.bookings.router import router as bookings_router
 from app.endpoint.v1.invoices.router import router as invoices_router
@@ -27,7 +26,6 @@ for feature_router in (
     notifications_router,
     payments_router,
     profile_router,
-    ai_router,
     agent_router,
     system_router,
 ):
