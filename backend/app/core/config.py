@@ -84,10 +84,12 @@ class Settings(BaseSettings):
     @classmethod
     def normalize_bow_url(cls, value: str) -> str:
         raw = str(value or "").strip().rstrip("/")
-        if os.getenv("VERCEL") == "1" and raw in {
-            "http://127.0.0.1:8002",
-            "http://localhost:8002",
-        }:
+        if not raw:
+            return ""
+        if "://" not in raw:
+            scheme = "http://" if raw.startswith(("127.0.0.1", "localhost")) else "https://"
+            raw = f"{scheme}{raw}"
+        if os.getenv("VERCEL") == "1" and raw.startswith(("http://127.0.0.1", "http://localhost")):
             return ""
         return raw
 

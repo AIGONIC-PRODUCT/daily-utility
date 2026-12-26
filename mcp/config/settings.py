@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -51,6 +52,17 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
     )
+
+    @field_validator("backend_url", mode="before")
+    @classmethod
+    def normalize_backend_url(cls, value: str) -> str:
+        raw = str(value or "").strip().rstrip("/")
+        if not raw:
+            return ""
+        if "://" not in raw:
+            scheme = "http://" if raw.startswith(("127.0.0.1", "localhost")) else "https://"
+            return f"{scheme}{raw}"
+        return raw
 
     @property
     def sqlalchemy_database_url(self) -> str:

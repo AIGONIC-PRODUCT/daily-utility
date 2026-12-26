@@ -327,6 +327,10 @@ class MessagePipelineTests(unittest.TestCase):
             vercel_settings = Settings(_env_file=None)
             self.assertEqual(vercel_settings.bow_url, "")
 
+        with patch.dict("os.environ", {"VERCEL": "1", "BOW_URL": "bow.example.com/"}):
+            schemeless_settings = Settings(_env_file=None)
+            self.assertEqual(schemeless_settings.bow_url, "https://bow.example.com")
+
         with patch.object(settings, "bow_url", ""):
             res = self.client.post(
                 "/api/agent/chat",
