@@ -1,0 +1,89 @@
+# Production overlay: horizontal scaling, load balancing, resource limits & log rotation.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  api:
+    ports: !reset []
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+    stop_grace_period: 35s
+    restart: always
+    logging: *default-logging
+
+  worker:
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 512M
+    stop_grace_period: 35s
+    restart: always
+    logging: *default-logging
+
+  redis:
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
+    restart: always
+    logging: *default-logging
+
+  mcp:
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 512M
+    restart: always
+    logging: *default-logging
+
+  bow:
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+    restart: always
+    logging: *default-logging
+
+  web:
+    ports: !reset []
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    restart: always
+    logging: *default-logging
+
+  lb:
+    image: nginx:1.27-alpine
+    restart: always
+    ports:
+      - "${LB_PORT:-8082}:80"
+    volumes:
+      - ./infra/nginx/lb.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1/api/health?shallow=true"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging: *default-logging

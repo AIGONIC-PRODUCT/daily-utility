@@ -335,7 +335,8 @@ class MessagePipelineTests(unittest.TestCase):
                 validate_production_security()
 
         with patch.object(settings, "app_env", "production"), \
-             patch.object(settings, "jwt_secret", "a-strong-production-secret-at-least-32-bytes"):
+             patch.object(settings, "jwt_secret", "a-strong-production-secret-at-least-32-bytes"), \
+             patch.object(settings, "admin_password", "A-Strong-Unique-Admin-Password!"):
             validate_production_security()
 
     def test_startup_validates_service_auth_secret_without_leaking(self):

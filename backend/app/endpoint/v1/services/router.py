@@ -1,12 +1,16 @@
 from fastapi import APIRouter, Query
 from app.endpoint.v1.shared import *
 from app.endpoint.v1.shared import _haversine_km, _services_data
+from app.services import redis_cache
 
 router = APIRouter()
 
 
 @router.get(f"{settings.api_prefix}/categories")
 def list_categories(db: Session = Depends(get_db)):
+    cached = redis_cache.get_json(redis_cache.CATEGORIES_KEY)
+    if isinstance(cached, list):
+        return cached
     categories = db.scalars(select(ServiceCategory).where(ServiceCategory.active.is_(True)).order_by(ServiceCategory.sort_order, ServiceCategory.name)).all()
     subcategories = db.scalars(select(ServiceSubcategory).where(ServiceSubcategory.active.is_(True)).order_by(ServiceSubcategory.name)).all()
     services = db.scalars(select(Service).where(Service.active.is_(True))).all()
@@ -16,7 +20,7 @@ def list_categories(db: Session = Depends(get_db)):
     counts: dict[str, int] = {}
     for svc in services:
         counts[svc.category.casefold()] = counts.get(svc.category.casefold(), 0) + 1
-    return [
+    payload = [
         {
             "id": cat.id, "name": cat.name, "slug": cat.slug, "description": cat.description,
             "image_key": cat.image_key, "sort_order": cat.sort_order,
@@ -25,18 +29,25 @@ def list_categories(db: Session = Depends(get_db)):
         }
         for cat in categories
     ]
+    redis_cache.set_json(redis_cache.CATEGORIES_KEY, payload, settings.cache_categories_ttl_seconds)
+    return payload
 
 
 @router.get(f"{settings.api_prefix}/campaigns")
 def list_campaigns(db: Session = Depends(get_db)):
+    cached = redis_cache.get_json(redis_cache.CAMPAIGNS_KEY)
+    if isinstance(cached, list):
+        return cached
     rows = db.scalars(select(PromotionalCampaign).where(PromotionalCampaign.active.is_(True)).order_by(PromotionalCampaign.created_at.desc())).all()
-    return [
+    payload = [
         {
             "id": r.id, "title": r.title, "subtitle": r.subtitle, "badge": r.badge,
             "discount_text": r.discount_text, "target_category": r.target_category,
         }
         for r in rows
     ]
+    redis_cache.set_json(redis_cache.CAMPAIGNS_KEY, payload, settings.cache_campaigns_ttl_seconds)
+    return payload
 
 
 @router.get(f"{settings.api_prefix}/services")
@@ -51,6 +62,12 @@ def list_services(
 ):
     if (latitude is None) != (longitude is None):
         raise HTTPException(status_code=422, detail="Provide both latitude and longitude for location filtering")
+    cacheable = not location and latitude is None and longitude is None
+    cache_key = redis_cache.services_cache_key(q=q, category=category, subcategory=subcategory) if cacheable else None
+    if cache_key:
+        cached = redis_cache.get_json(cache_key)
+        if isinstance(cached, list):
+            return cached
     query = select(Service).where(Service.active.is_(True)).order_by(Service.name)
     services = db.scalars(query).all()
     if category and category.lower() != "all":
@@ -83,7 +100,10 @@ def list_services(
             ).all()
             matching_categories.update(cat.casefold() for cat in extra_categories)
         services = [service for service in services if service.worker_category.casefold() in matching_categories]
-    return _services_data(services, db)
+    payload = _services_data(services, db)
+    if cache_key:
+        redis_cache.set_json(cache_key, payload, settings.cache_services_ttl_seconds)
+    return payload
 
 
 @router.get(f"{settings.api_prefix}/workers/discover")

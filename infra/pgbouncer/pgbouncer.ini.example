@@ -1,0 +1,32 @@
+# PgBouncer template for Daily Utility production scaling (transaction pooling).
+# Place real auth credentials in userlist.txt (never commit userlist.txt to Git).
+[databases]
+wrkconnect = host=daily_utility_web-db-1 port=5432 dbname=wrkconnect
+
+[pgbouncer]
+listen_addr = 0.0.0.0
+listen_port = 6432
+auth_type = scram-sha-256
+auth_file = /etc/pgbouncer/userlist.txt
+pool_mode = transaction
+max_client_conn = 500
+default_pool_size = 20
+min_pool_size = 5
+reserve_pool_size = 5
+reserve_pool_timeout = 3
+server_idle_timeout = 600
+server_lifetime = 3600
+client_idle_timeout = 120
+query_wait_timeout = 15
+ignore_startup_parameters = extra_float_digits,options
+log_connections = 0
+log_disconnections = 0
+log_pooler_errors = 1
+stats_period = 60
+
+# Notes:
+# 1. When routing the FastAPI backend through PgBouncer in transaction mode,
+#    set DB_USE_NULL_POOL=true in .env so SQLAlchemy does not double-pool or
+#    send startup statement_timeout options.
+# 2. Keep Alembic migrations running directly against PostgreSQL port 5432
+#    (not through PgBouncer transaction pooling).

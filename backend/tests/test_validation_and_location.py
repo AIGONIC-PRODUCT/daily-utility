@@ -15,8 +15,9 @@ class ValidationAndLocationTests(unittest.TestCase):
 
     def test_e164_phone_validation(self):
         self.assertEqual(OtpSendRequest(mobile="+91 98765-43210", purpose="login").mobile, "+919876543210")
+        self.assertEqual(OtpSendRequest(mobile="9876543210", purpose="login").mobile, "+919876543210")
         self.assertEqual(OtpSendRequest(mobile="+14155550199", purpose="register").mobile, "+14155550199")
-        for bad in ("9876543210", "+911234567890", "+91999", "+0123456789", "+91abcdef1234"):
+        for bad in ("1234567890", "+911234567890", "+91999", "+0123456789", "+91abcdef1234"):
             with self.assertRaises(ValidationError, msg=bad):
                 OtpSendRequest(mobile=bad, purpose="login")
 

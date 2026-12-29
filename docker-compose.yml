@@ -17,6 +17,8 @@ services:
       JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-this-before-deployment}
       SERVICE_AUTH_SECRET: ${SERVICE_AUTH_SECRET:-}
       BOW_URL: ${BOW_URL:-http://bow:8002}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_ENABLED: ${REDIS_ENABLED:-true}
       JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
       OTP_DEV_MODE: ${OTP_DEV_MODE:-true}
       TEST_OTP: ${TEST_OTP:-}
@@ -52,6 +54,9 @@ services:
       - db_net
     ports:
       - "${API_PORT:-8002}:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
     volumes:
       - worker_connect_uploads:/app/uploads
     healthcheck:
@@ -60,6 +65,47 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  worker:
+    build:
+      context: ./backend
+    command: ["arq", "app.jobs.worker.WorkerSettings"]
+    restart: "on-failure:3"
+    env_file:
+      - path: ./backend/.env
+        required: false
+      - path: ./.env
+        required: false
+    environment:
+      RUNNING_IN_DOCKER: "1"
+      APP_ENV: ${APP_ENV:-development}
+      JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-this-before-deployment}
+      SERVICE_AUTH_SECRET: ${SERVICE_AUTH_SECRET:-}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_ENABLED: ${REDIS_ENABLED:-true}
+    depends_on:
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    networks:
+      - default
+      - db_net
 
   mcp:
     build:
@@ -160,3 +206,4 @@ networks:
 
 volumes:
   worker_connect_uploads:
+  redis_data:

@@ -10,3 +10,4 @@ python-multipart>=0.0.12,<1.0
 reportlab>=4.2,<5.0
 alembic>=1.13,<2.0
 redis>=5.0,<7.0
+arq>=0.26,<1.0

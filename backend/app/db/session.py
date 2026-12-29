@@ -1,8 +1,13 @@
-from sqlalchemy import create_engine
-from sqlalchemy import inspect, text
+import logging
+import time
+
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
+
+logger = logging.getLogger("daily_utility.db")
 
 
 if not settings.database_url:
@@ -12,16 +17,78 @@ if not settings.database_url:
         "and set POSTGRES_PASSWORD (or DOCKER_DATABASE_URL / DATABASE_URL)."
     )
 
-connect_args = (
-    {"check_same_thread": False}
-    if settings.database_url.startswith("sqlite")
-    else {"connect_timeout": 10}
-)
-engine = create_engine(
-    settings.database_url,
-    connect_args=connect_args,
-    pool_pre_ping=True,
-)
+is_sqlite = settings.database_url.startswith("sqlite")
+if is_sqlite:
+    connect_args: dict = {"check_same_thread": False}
+    engine = create_engine(
+        settings.database_url,
+        connect_args=connect_args,
+        pool_pre_ping=True,
+    )
+elif settings.db_use_null_pool:
+    # Compatible with PgBouncer transaction pooling (no client-side pool or startup GUCs).
+    connect_args = {"connect_timeout": settings.db_connect_timeout}
+    engine = create_engine(
+        settings.database_url,
+        connect_args=connect_args,
+        poolclass=NullPool,
+    )
+else:
+    connect_args = {"connect_timeout": settings.db_connect_timeout}
+    if settings.db_statement_timeout_ms > 0:
+        connect_args["options"] = f"-c statement_timeout={int(settings.db_statement_timeout_ms)}"
+    engine = create_engine(
+        settings.database_url,
+        connect_args=connect_args,
+        pool_size=max(1, settings.db_pool_size),
+        max_overflow=max(0, settings.db_max_overflow),
+        pool_timeout=max(1, settings.db_pool_timeout),
+        pool_recycle=max(60, settings.db_pool_recycle),
+        pool_pre_ping=True,
+    )
+
+
+def _install_slow_query_monitor(target_engine, threshold_ms: int) -> None:
+    """Log slow SQL statement timings without logging bound parameter values/PII."""
+    if threshold_ms <= 0:
+        return
+
+    @event.listens_for(target_engine, "before_cursor_execute")
+    def _before_cursor_execute(conn, cursor, statement, parameters, context, executemany):
+        conn.info.setdefault("_query_start_times", []).append(time.perf_counter())
+
+    @event.listens_for(target_engine, "after_cursor_execute")
+    def _after_cursor_execute(conn, cursor, statement, parameters, context, executemany):
+        starts = conn.info.get("_query_start_times")
+        if not starts:
+            return
+        elapsed_ms = (time.perf_counter() - starts.pop()) * 1000.0
+        if elapsed_ms >= threshold_ms:
+            compact_sql = " ".join((statement or "").split())[:240]
+            logger.warning(
+                "Slow SQL query (%.1f ms >= %d ms): %s",
+                elapsed_ms,
+                threshold_ms,
+                compact_sql,
+            )
+
+
+_install_slow_query_monitor(engine, settings.db_slow_query_threshold_ms)
+
+
+def get_db_pool_status() -> dict:
+    """Return safe, credential-free SQLAlchemy pool metrics."""
+    pool = engine.pool
+    if hasattr(pool, "size") and hasattr(pool, "checkedout"):
+        return {
+            "mode": "queue_pool",
+            "size": pool.size(),
+            "checked_out": pool.checkedout(),
+            "overflow": pool.overflow() if hasattr(pool, "overflow") else 0,
+        }
+    return {"mode": type(pool).__name__.lower()}
+
+
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 

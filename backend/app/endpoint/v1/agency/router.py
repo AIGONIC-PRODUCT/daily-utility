@@ -17,6 +17,7 @@ from app.schemas import (
     PayoutStatusUpdate, PlatformSettingsUpdate, ServiceCreate, ServiceUpdate,
     SubcategoryCreate,
 )
+from app.services.redis_cache import invalidate_catalog_cache
 
 router = APIRouter()
 
@@ -40,6 +41,7 @@ def create_service(payload: ServiceCreate, db: Session = Depends(get_db), agency
     db.add(service)
     db.commit()
     db.refresh(service)
+    invalidate_catalog_cache()
     return {**_service_data(service, db), "active": service.active}
 
 
@@ -57,6 +59,7 @@ def update_service(service_id: int, payload: ServiceUpdate, db: Session = Depend
         setattr(service, key, value)
     db.commit()
     db.refresh(service)
+    invalidate_catalog_cache()
     return {**_service_data(service, db), "active": service.active}
 
 
@@ -67,6 +70,7 @@ def deactivate_service(service_id: int, db: Session = Depends(get_db), agency: U
         raise HTTPException(status_code=404, detail="Service not found")
     service.active = False
     db.commit()
+    invalidate_catalog_cache()
 
 
 @router.post(f"{settings.api_prefix}/agency/categories", status_code=201)
@@ -77,6 +81,7 @@ def create_category(payload: CategoryCreate, db: Session = Depends(get_db), agen
     cat = ServiceCategory(name=payload.name.strip(), slug=slug, description=payload.description.strip(), image_key=payload.image_key, sort_order=payload.sort_order, active=True)
     db.add(cat)
     db.commit()
+    invalidate_catalog_cache()
     return {"id": cat.id, "name": cat.name, "slug": cat.slug, "description": cat.description, "image_key": cat.image_key, "sort_order": cat.sort_order}
 
 
@@ -89,6 +94,7 @@ def create_subcategory(payload: SubcategoryCreate, db: Session = Depends(get_db)
     sub = ServiceSubcategory(category_id=cat.id, name=payload.name.strip(), slug=slug, description=payload.description.strip(), active=True)
     db.add(sub)
     db.commit()
+    invalidate_catalog_cache()
     return {"id": sub.id, "category_id": sub.category_id, "name": sub.name, "slug": sub.slug, "description": sub.description}
 
 
@@ -458,6 +464,7 @@ def delete_branch(branch_id: str, db: Session = Depends(get_db), agency: User = 
         raise HTTPException(status_code=404, detail="Branch not found")
     db.delete(row)
     db.commit()
+    invalidate_catalog_cache()
 
 
 @router.get(f"{settings.api_prefix}/agency/campaigns")
@@ -471,6 +478,7 @@ def create_campaign(payload: CampaignCreate, db: Session = Depends(get_db), agen
     row = PromotionalCampaign(**payload.model_dump(), active=True)
     db.add(row)
     db.commit()
+    invalidate_catalog_cache()
     return {"id": row.id, "title": row.title, "subtitle": row.subtitle, "badge": row.badge, "discount_text": row.discount_text, "target_category": row.target_category, "active": row.active}
 
 
@@ -481,6 +489,7 @@ def delete_campaign(campaign_id: str, db: Session = Depends(get_db), agency: Use
         raise HTTPException(status_code=404, detail="Campaign not found")
     db.delete(row)
     db.commit()
+    invalidate_catalog_cache()
 
 
 @router.get(f"{settings.api_prefix}/agency/settings")

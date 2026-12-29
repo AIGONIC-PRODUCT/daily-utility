@@ -14,4 +14,4 @@ COPY scripts ./scripts
 RUN mkdir -p /app/uploads
 
 EXPOSE 8000
-CMD ["sh", "-c", "python scripts/safe_migrate.py && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "python scripts/safe_migrate.py && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 30"]

@@ -188,7 +188,7 @@ def _token_response(user: User, db: Session, response: Response | None = None) -
             value=token,
             httponly=True,
             samesite="lax",
-            secure=settings.app_env.lower() == "production",
+            secure=settings.app_env.lower() in {"production", "staging"},
             max_age=settings.jwt_access_token_expire_minutes * 60,
             path="/",
         )

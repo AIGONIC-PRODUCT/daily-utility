@@ -1,0 +1,85 @@
+name: Deploy Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      git_ref:
+        description: "Release tag or commit SHA to deploy"
+        required: true
+      confirm_deploy:
+        description: "Type DEPLOY to confirm production rollout"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-production:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Verify explicit confirmation & production secrets
+        shell: bash
+        env:
+          CONFIRM: ${{ inputs.confirm_deploy }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          HEALTH_URL: ${{ vars.PRODUCTION_HEALTH_URL }}
+        run: |
+          if [ "$CONFIRM" != "DEPLOY" ]; then
+            echo "::error::Production rollout blocked: confirm_deploy must equal DEPLOY."
+            exit 1
+          fi
+          for v in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY DEPLOY_PATH; do
+            if [ -z "${!v:-}" ]; then
+              echo "::error::Missing required production secret: $v"
+              exit 1
+            fi
+          done
+          if [ -z "$HEALTH_URL" ]; then
+            echo "::error::Missing production variable PRODUCTION_HEALTH_URL (e.g. https://<production-domain>/api/health)"
+            exit 1
+          fi
+          echo "Production deployment configuration verified."
+
+      - name: Backup database, roll out production Compose & verify health
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_REF: ${{ inputs.git_ref }}
+          HEALTH_URL: ${{ vars.PRODUCTION_HEALTH_URL }}
+        run: |
+          set -euo pipefail
+          install -m 600 /dev/null /tmp/deploy_key
+          printf '%s\n' "$DEPLOY_SSH_KEY" > /tmp/deploy_key
+          ssh -i /tmp/deploy_key -o StrictHostKeyChecking=accept-new "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$DEPLOY_PATH" "$DEPLOY_REF" <<'REMOTE'
+            set -euo pipefail
+            DEPLOY_PATH="$1"
+            DEPLOY_REF="$2"
+            cd "$DEPLOY_PATH"
+            PREV_SHA="$(git rev-parse HEAD)"
+            echo "PREV_SHA=$PREV_SHA"
+            mkdir -p backups/pre-deploy
+            if [ -n "${PG_BACKUP_CMD:-}" ]; then
+              eval "$PG_BACKUP_CMD"
+            fi
+            git fetch --all --tags
+            git checkout "$DEPLOY_REF"
+            docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
+            docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
+          REMOTE
+          rm -f /tmp/deploy_key
+          for i in $(seq 1 15); do
+            if curl -fsS "$HEALTH_URL" | grep -q '"database":"connected"'; then
+              echo "Production health check passed."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Production health check failed. Roll back immediately on host: git checkout <PREV_SHA> && docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d"
+          exit 1

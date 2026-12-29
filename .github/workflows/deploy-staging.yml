@@ -1,0 +1,74 @@
+name: Deploy Staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      git_ref:
+        description: "Branch, tag, or commit SHA to deploy to staging"
+        required: true
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-staging:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Validate staging deployment secrets
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          HEALTH_URL: ${{ vars.STAGING_HEALTH_URL }}
+        run: |
+          for v in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY DEPLOY_PATH; do
+            if [ -z "${!v:-}" ]; then
+              echo "::error::Missing required staging secret: $v"
+              exit 1
+            fi
+          done
+          if [ -z "$HEALTH_URL" ]; then
+            echo "::error::Missing staging variable STAGING_HEALTH_URL (e.g. https://<staging-domain>/api/health)"
+            exit 1
+          fi
+          echo "Staging deployment configuration verified."
+
+      - name: Deploy over SSH & verify health
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_REF: ${{ inputs.git_ref }}
+          HEALTH_URL: ${{ vars.STAGING_HEALTH_URL }}
+        run: |
+          set -euo pipefail
+          install -m 600 /dev/null /tmp/deploy_key
+          printf '%s\n' "$DEPLOY_SSH_KEY" > /tmp/deploy_key
+          ssh -i /tmp/deploy_key -o StrictHostKeyChecking=accept-new "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$DEPLOY_PATH" "$DEPLOY_REF" <<'REMOTE'
+            set -euo pipefail
+            DEPLOY_PATH="$1"
+            DEPLOY_REF="$2"
+            cd "$DEPLOY_PATH"
+            PREV_SHA="$(git rev-parse HEAD)"
+            echo "PREV_SHA=$PREV_SHA"
+            git fetch --all --tags
+            git checkout "$DEPLOY_REF"
+            docker compose up --build -d
+            docker compose ps
+          REMOTE
+          rm -f /tmp/deploy_key
+          for i in $(seq 1 12); do
+            if curl -fsS "$HEALTH_URL" | grep -q '"status":"ok"'; then
+              echo "Staging health check passed."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Staging health check failed. Roll back on host with: git checkout <PREV_SHA> && docker compose up --build -d"
+          exit 1

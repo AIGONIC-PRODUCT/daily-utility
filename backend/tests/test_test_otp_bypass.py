@@ -10,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 from app.core.config import settings
 from app.core.phone import normalize_mobile_number
 from app.core.security import decode_access_token
+from app.core.security_rate_limit import reset_in_memory_rate_limits
 from app.db.session import Base, get_db
 from app.main import app
 from app.models import OtpCode, User, now_utc
@@ -20,6 +21,7 @@ TEST_OTP_VALUE = "000000"
 
 class TestOtpBypassTests(unittest.TestCase):
     def setUp(self):
+        reset_in_memory_rate_limits()
         self.engine = create_engine(
             "sqlite:///:memory:",
             connect_args={"check_same_thread": False},
