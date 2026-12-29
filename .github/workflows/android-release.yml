@@ -55,33 +55,59 @@ jobs:
         run: npm ci
 
       - name: Build web bundle & sync Capacitor Android
+        shell: bash
         env:
-          VITE_API_URL: ${{ inputs.api_url || vars.VITE_API_URL || secrets.VITE_API_URL }}
+          INPUT_API_URL: ${{ inputs.api_url }}
+          VAR_API_URL: ${{ vars.VITE_API_URL }}
+          SECRET_API_URL: ${{ secrets.VITE_API_URL }}
         run: |
-          VITE_API_URL="$(printf '%s' "$VITE_API_URL" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-          VITE_API_URL="${VITE_API_URL%/}"
-          if [ -z "$VITE_API_URL" ]; then
-            echo "::error::Missing VITE_API_URL. Configure it under Settings -> Secrets and variables -> Actions -> Variables (or Secrets) as VITE_API_URL=https://<your-production-backend-domain>/api, or pass api_url when dispatching this workflow manually."
+          set -euo pipefail
+          trim() {
+            printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+          }
+
+          INPUT_CLEAN="$(trim "${INPUT_API_URL:-}")"
+          VAR_CLEAN="$(trim "${VAR_API_URL:-}")"
+          SECRET_CLEAN="$(trim "${SECRET_API_URL:-}")"
+
+          echo "VITE_API_URL configured check: input=$([ -n "$INPUT_CLEAN" ] && echo yes || echo no), repo_variable=$([ -n "$VAR_CLEAN" ] && echo yes || echo no), repo_secret=$([ -n "$SECRET_CLEAN" ] && echo yes || echo no)"
+
+          if [ -n "$INPUT_CLEAN" ]; then
+            VITE_API_URL="$INPUT_CLEAN"
+            SOURCE_NAME="workflow_dispatch input api_url"
+          elif [ -n "$VAR_CLEAN" ]; then
+            VITE_API_URL="$VAR_CLEAN"
+            SOURCE_NAME="repository variable VITE_API_URL"
+          elif [ -n "$SECRET_CLEAN" ]; then
+            VITE_API_URL="$SECRET_CLEAN"
+            SOURCE_NAME="repository secret VITE_API_URL"
+          else
+            echo "::error::Missing VITE_API_URL. Configure it at Repository Settings -> Secrets and variables -> Actions -> Variables (or Secrets) as https://<your-production-backend-domain>/api, or provide api_url when manually starting this workflow. Note: environment-scoped secrets/variables are not read by this job."
             exit 1
           fi
+
+          VITE_API_URL="${VITE_API_URL%/}"
           case "$VITE_API_URL" in
             https://*/api) ;;
             *)
-              echo "::error::Invalid VITE_API_URL format. It must be a public HTTPS backend URL ending in /api (for example: https://<your-production-backend-domain>/api)."
+              echo "::error::Invalid VITE_API_URL from $SOURCE_NAME. It must be a public HTTPS backend URL ending in /api (for example: https://<your-production-backend-domain>/api)."
               exit 1
               ;;
           esac
+
           HOST_PART="${VITE_API_URL#https://}"
           HOST_PART="${HOST_PART%%/*}"
           HOST_ONLY="${HOST_PART%%:*}"
           case "$HOST_ONLY" in
             ""|localhost|127.*|0.0.0.0|10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|*example.com|*"<"*|*">"*)
-              echo "::error::VITE_API_URL must point to a real public production backend host (localhost, private IPs, and placeholder domains are not allowed in Android release builds)."
+              echo "::error::VITE_API_URL from $SOURCE_NAME must point to a real public production backend host (localhost, private IPs, and placeholder domains are not allowed in Android release builds)."
               exit 1
               ;;
           esac
+
+          unset INPUT_API_URL VAR_API_URL SECRET_API_URL INPUT_CLEAN VAR_CLEAN SECRET_CLEAN HOST_PART HOST_ONLY
           export VITE_API_URL
-          echo "Using configured production VITE_API_URL host: $HOST_PART"
+          echo "VITE_API_URL validated using $SOURCE_NAME."
           npm run android:sync
 
       - name: Prepare Android release keystore
