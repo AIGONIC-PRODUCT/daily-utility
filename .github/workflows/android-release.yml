@@ -58,17 +58,30 @@ jobs:
         env:
           VITE_API_URL: ${{ inputs.api_url || vars.VITE_API_URL || secrets.VITE_API_URL }}
         run: |
+          VITE_API_URL="$(printf '%s' "$VITE_API_URL" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          VITE_API_URL="${VITE_API_URL%/}"
           if [ -z "$VITE_API_URL" ]; then
-            echo "::error::Set VITE_API_URL as a GitHub Actions variable or secret, or provide api_url when manually starting this workflow."
+            echo "::error::Missing VITE_API_URL. Configure it under Settings -> Secrets and variables -> Actions -> Variables (or Secrets) as VITE_API_URL=https://<your-production-backend-domain>/api, or pass api_url when dispatching this workflow manually."
             exit 1
           fi
           case "$VITE_API_URL" in
             https://*/api) ;;
             *)
-              echo "::error::VITE_API_URL must be a public HTTPS backend URL ending in /api."
+              echo "::error::Invalid VITE_API_URL format. It must be a public HTTPS backend URL ending in /api (for example: https://<your-production-backend-domain>/api)."
               exit 1
               ;;
           esac
+          HOST_PART="${VITE_API_URL#https://}"
+          HOST_PART="${HOST_PART%%/*}"
+          HOST_ONLY="${HOST_PART%%:*}"
+          case "$HOST_ONLY" in
+            ""|localhost|127.*|0.0.0.0|10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|*example.com|*"<"*|*">"*)
+              echo "::error::VITE_API_URL must point to a real public production backend host (localhost, private IPs, and placeholder domains are not allowed in Android release builds)."
+              exit 1
+              ;;
+          esac
+          export VITE_API_URL
+          echo "Using configured production VITE_API_URL host: $HOST_PART"
           npm run android:sync
 
       - name: Prepare Android release keystore
