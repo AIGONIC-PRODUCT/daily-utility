@@ -1,29 +1,34 @@
-# Daily Utility – Security Audit Report (Phase 10)
+# Daily Utility – Security Audit Report (Independent Read-Only Audit)
 
-**Date:** 2026-12-29
+**Audit Date:** 2026-12-29 | **Mode:** Read-only (no secret values exposed; no files modified)
 
-## 1. Implemented & Verified Controls
+---
 
-| Area | Control Implemented | Location |
-|---|---|---|
-| Secrets Management | `.env` excluded by `.gitignore` (`**/.env`); `.env.example` / `backend/.env.example` / `mcp/.env.example` use placeholders only; real `SERVICE_AUTH_SECRET` removed from `mcp/.env.example` | `.gitignore`, `.env.example`, `mcp/.env.example` |
-| Startup Validation | Blocks missing/weak `JWT_SECRET`, default `ADMIN_PASSWORD`, and missing/weak `SERVICE_AUTH_SECRET` in production (never logs values) | `backend/app/main.py` |
-| Auth & OTP | Strict E.164 normalization (`phone.py`); fixed `TEST_OTP` restricted strictly to `APP_ENV in {development, test}` and exact allowlisted E.164 numbers (`TEST_OTP_NUMBERS`); replay & attempt limits enforced; Guest Mode removed | `backend/app/core/phone.py`, `backend/app/core/config.py`, `backend/app/endpoint/v1/auth/router.py` |
-| Service-to-Service | Delegated MCP & BOW JWT verification requires `SERVICE_AUTH_SECRET` (`X-Service-Token`); fails closed when missing | `backend/app/core/security.py`, `bow/features/auth/tokens.py`, `mcp/features/auth/security.py` |
-| Rate Limiting | Redis-backed fixed-window rate limiting (hashed IP/token keys) with bounded in-memory fallback (`otp_send=15/m`, `auth=20/m`, `chat=30/m`, `api=240/m`), `Retry-After` headers | `backend/app/core/security_rate_limit.py` |
-| HTTP Security Headers | `X-Content-Type-Options: nosniff`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, CSP on `/api/*`, HSTS on `production`/`staging`, `server_tokens off` in Nginx | `backend/app/core/security_middleware.py`, `frontend/nginx.conf`, `infra/nginx/lb.conf` |
-| Cookies & Payloads | `HttpOnly`, `SameSite=Lax`, `Secure` in `production` & `staging`; `10 MB` request body guard (`413`); magic-byte file upload validation (`5 MB` max) | `backend/app/endpoint/v1/shared.py`, `frontend/nginx.conf` |
-| Network Isolation | PostgreSQL (`daily_utility_web-db-1`), Redis (`6379/tcp`), `mcp` (`8001/tcp`), `bow` (`8002/tcp`), and `worker` are internal only in production Compose | `docker-compose.yml`, `docker-compose.prod.yml` |
-| Logging & Privacy | Scrubbed `unhandled_exception_handler`, PII-free JSON access logs, slow-query logger omits bound parameters, Sentry `send_default_pii=False`, optional Bearer `METRICS_TOKEN` | `backend/app/core/observability.py`, `backend/app/db/session.py` |
-| DB Safety | Removed destructive auto-`DROP TABLE` (`obsolete_tables`); non-destructive `safe_migrate.py`; additive Alembic migrations `0013`–`0015` | `backend/app/db/session.py`, `backend/scripts/safe_migrate.py` |
+## 1. Security Findings Table
 
-## 2. Open Manual Security Actions Required
+| Component | Current Implementation | Test Performed | Actual Result | Status | Priority |
+|---|---|---|---|---|---|
+| **Android Signing Keys in Git** | `keystore.txt` & `release-keystore.jks` exist in repo | `git ls-files` | Both files are tracked in Git index (lines 333, 363) | **FAIL** | **Critical** |
+| **Root `.env` Exclusion** | `.gitignore` includes `**/.env` | `git check-ignore -v .env` | Properly ignored; `mcp/.env.example` placeholder clean | **PASS** | — |
+| **Production Secrets Strength** | `.env` inspected (presence/length only) | Length check | `JWT_SECRET` len=38, `SERVICE_AUTH_SECRET` len=64, `ADMIN_PASSWORD` len=12 (matches default length), `POSTGRES_PASSWORD` len=9 (previously pasted in chat) | **PARTIAL** | **High** |
+| **Redis Authentication** | `redis:7-alpine` without `--requirepass` | `docker exec ... redis-cli PING` | Responded `PONG` without credentials (internal network only) | **NOT IMPLEMENTED** | **High** |
+| **HTTP Security Headers (API)** | `SecurityHeadersMiddleware` | Live `GET /api/auth/config` | `nosniff`, `DENY`, `strict-origin-when-cross-origin`, `Permissions-Policy`, `CSP: default-src 'none'` present | **PASS** | — |
+| **HTTP Security Headers (Nginx)** | `frontend/nginx.conf` | Live `curl.exe -sI http://localhost:8081/` | `Server: nginx` (version hidden), `nosniff`, `SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy` present | **PASS** | — |
+| **HSTS & Secure Cookies** | Conditional on `APP_ENV in {production, staging}` | Live header check (`development`) | Correctly omitted on local HTTP; enforced in `staging`/`production` | **PARTIAL** | **Medium** |
+| **Rate Limiting** | Redis-backed + in-memory fallback (`security_rate_limit.py`) | Live header check + Redis key scan + pytest | `x-ratelimit-limit: 240`, hashed key `du:rl:api:ip:*` in Redis, `429` unit tests passed | **PASS** | — |
+| **OTP & Auth Protection** | Strict E.164 (`phone.py`), dev test OTP strictly allowlisted (`TEST_OTP_NUMBERS`), replay blocked, Guest Mode removed | Pytest + live checks | All checks pass; production/staging reject fixed test OTP | **PASS** | — |
+| **Payment Webhook Security** | HMAC SHA-256 + `hmac.compare_digest` + `PaymentWebhookEvent` idempotency (`payments/router.py:648-662`) | Code inspection | Properly implemented; `RAZORPAY_*` keys unset so live webhook not tested | **NOT TESTED** | **High** |
+| **Metrics Endpoint Auth** | Optional Bearer `METRICS_TOKEN` | Live `GET /metrics` | Open locally (`METRICS_TOKEN` unset); must be set or blocked from public ingress | **PARTIAL** | **Medium** |
+| **PII-Free Logging & Exceptions** | JSON access logger + scrubbed `unhandled_exception_handler` + slow-query logger | Pytest (`test_phase8`, `test_phase4`, `test_phase2`) | No Bearer tokens, passwords, or bound SQL params logged | **PASS** | — |
+| **Dependency Vulnerability Scan** | `quality.yml` runs advisory `npm audit` + `pip-audit` + Trivy | Workflow inspection | Not yet executed on GitHub Actions runner | **NOT TESTED** | **Medium** |
+| **External Credentials** | `TWILIO_*`, `RAZORPAY_*`, `GEMINI_API_KEY`, `S3_*`, `SENTRY_DSN` | `.env` presence check | All unset (`set=False`) | **NOT TESTED** | **High** |
 
-1. **CRITICAL — Rotate & untrack Android signing files:** `keystore.txt` and `release-keystore.jks` are tracked in Git history. Generate a new upload keystore, update GitHub Secrets (`ANDROID_KEYSTORE_*`), and untrack the old files (`git rm --cached keystore.txt release-keystore.jks`).
-2. **HIGH — Rotate previously shared secrets before public launch:**
-   - Rotate the PostgreSQL password previously pasted in chat.
-   - Rotate `SERVICE_AUTH_SECRET` if `mcp/.env.example` was ever pushed to a remote repository.
-   - Replace default `JWT_SECRET` and `ADMIN_PASSWORD` with strong random values (>= 32 bytes).
-3. **MEDIUM — Enable Redis authentication in production:** Add `--requirepass` / ACL user to `redis` and set `REDIS_URL=redis://:<URL_ENCODED_PASSWORD>@redis:6379/0` in production `.env`.
-4. **MEDIUM — Configure GitHub Actions Secrets/Variables:** Set repository-level `VITE_API_URL` (`https://<prod-domain>/api`), `ANDROID_KEYSTORE_*`, and `staging`/`production` environment deployment secrets.
-5. **LOW — Migrate deprecated `@app.on_event` hooks** in `backend/app/main.py` to FastAPI `lifespan`.
+---
+
+## 2. Recommended Security Remediation Order
+
+1. **Critical:** Rotate the Android upload keystore, update GitHub Secrets (`ANDROID_KEYSTORE_*`), and remove `keystore.txt` / `release-keystore.jks` from Git tracking & history.
+2. **High:** Rotate `POSTGRES_PASSWORD`, `SERVICE_AUTH_SECRET`, `JWT_SECRET`, and `ADMIN_PASSWORD` prior to production launch.
+3. **High:** Enable Redis `--requirepass` / ACL authentication and pass password via URL-encoded `REDIS_URL`.
+4. **High:** Configure live `RAZORPAY_*` (including webhook signing secret) and verify webhook delivery in Razorpay test mode before production.
+5. **Medium:** Set `METRICS_TOKEN` (and restrict `/metrics` at Nginx/Cloudflare edge) and run `npm audit`, `pip-audit`, and Trivy in GitHub Actions CI.
