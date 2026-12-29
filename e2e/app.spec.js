@@ -556,7 +556,7 @@ test('development worker login pre-fills the seeded mobile number and enters the
   await expect(navContainer.getByRole('link', { name: 'Home' })).toBeVisible();
   await expect(navContainer.getByRole('link', { name: 'Payments' })).toBeVisible();
   await expect(navContainer.getByRole('link', { name: 'History' })).toBeVisible();
-  await expect(navContainer.getByRole('link', { name: 'Alerts' })).toBeVisible();
+  await expect(navContainer.getByRole('link', { name: 'Alerts' })).toHaveCount(0);
   await expect(navContainer.getByRole('link', { name: 'Profile' })).toBeVisible();
   await expect(navContainer.getByRole('link', { name: 'Requests' })).toHaveCount(0);
 });

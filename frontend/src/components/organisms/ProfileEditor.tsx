@@ -5,6 +5,7 @@ import { Button, Input, Surface } from '../ui/primitives';
 import { useAuthStore } from '../../features/auth/auth-store';
 import type { Service, User } from '../../features/types';
 import { api, getCurrentCoordinates } from '../../services/api';
+import { profileSchema, zodFieldErrors } from '../../features/validation/schemas';
 
 type ProfileDraft = {
   name: string;
@@ -42,6 +43,7 @@ export function ProfileEditor({ user }: { user: User | null | undefined }) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [workerPin, setWorkerPin] = useState<WorkerPin>({ latitude: null, longitude: null });
   const [pinSaved, setPinSaved] = useState(false);
   const [pinLoading, setPinLoading] = useState(false);
@@ -95,12 +97,20 @@ export function ProfileEditor({ user }: { user: User | null | undefined }) {
   const cancel = () => {
     if (user) setDraft(draftFromUser(user));
     setError('');
+    setFieldErrors({});
     setEditing(false);
   };
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    if (!user) return;
+    if (!user || saving) return;
+    const parsed = profileSchema.safeParse(draft);
+    if (!parsed.success) {
+      setFieldErrors(zodFieldErrors(parsed.error));
+      setError('Please correct the highlighted fields.');
+      return;
+    }
+    setFieldErrors({});
     setSaving(true);
     setError('');
     const body = {
@@ -189,10 +199,16 @@ export function ProfileEditor({ user }: { user: User | null | undefined }) {
         {user?.role === 'customer' && <a className="button button-secondary" href="#profile-locations">Edit location (manual / GPS)</a>}
       </div>}
     </div>
-    {editing && <form className="profile-editor-form" onSubmit={save}>
+    {editing && <form className="profile-editor-form" noValidate onSubmit={save}>
       <div className="profile-edit-grid">
-        <Input label="Full name" autoComplete="name" minLength={2} maxLength={160} required value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
-        <Input label="Email address" type="email" autoComplete="email" maxLength={254} value={draft.email} onChange={(event) => setDraft({ ...draft, email: event.target.value })} />
+        <div>
+          <Input label="Full name" autoComplete="name" minLength={2} maxLength={160} required value={draft.name} aria-invalid={Boolean(fieldErrors.name)} onChange={(event) => { setDraft({ ...draft, name: event.target.value }); if (fieldErrors.name) setFieldErrors((f) => ({ ...f, name: '' })); }} />
+          {fieldErrors.name && <p role="alert" className="form-error field-inline-error">{fieldErrors.name}</p>}
+        </div>
+        <div>
+          <Input label="Email address" type="email" autoComplete="email" maxLength={254} value={draft.email} aria-invalid={Boolean(fieldErrors.email)} onChange={(event) => { setDraft({ ...draft, email: event.target.value }); if (fieldErrors.email) setFieldErrors((f) => ({ ...f, email: '' })); }} />
+          {fieldErrors.email && <p role="alert" className="form-error field-inline-error">{fieldErrors.email}</p>}
+        </div>
         <Input label="Mobile number" value={user?.mobile || 'Not added'} readOnly />
         {user?.role === 'worker' && <>
             <label className="field"><span>Primary service</span><select aria-label="Primary service" required={serviceCategories.length > 0 && draft.categories.length === 0} value={draft.categories[0] || ''} onChange={(event) => {

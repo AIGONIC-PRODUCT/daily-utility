@@ -16,7 +16,8 @@ from app.core.dependencies import AUTH_COOKIE_NAME, get_auth_token, get_current_
 from app.core.security import create_backend_to_bow_service_token, create_mcp_token, decode_access_token
 from app.db.session import get_db
 from app.models import User
-from app.schemas import AgentChatGatewayRequest, AgentConfirmGatewayRequest
+from app.schemas import AgentChatGatewayRequest, AgentConfirmGatewayRequest, ConversationMessageCreate
+from app.services import conversation_memory
 
 router = APIRouter()
 
@@ -105,17 +106,47 @@ async def _proxy_bow_http(
 async def agent_chat_gateway(
     payload: AgentChatGatewayRequest,
     request: Request,
+    db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
     token: str = Depends(get_auth_token),
 ):
-    return await _proxy_bow_http(
-        "POST",
-        "/agent/chat",
+    session = conversation_memory.get_or_create_session(
+        db,
         user,
-        token,
-        json_body=payload.model_dump(exclude_none=True),
-        trace_headers=_trace_headers_from_request(request),
+        payload.thread_id,
+        booking_id=payload.booking_id,
+        mode=payload.mode,
+        language=payload.language,
     )
+    conversation_memory.append_message(db, session, "user", payload.message)
+    context_window = conversation_memory.build_context_window(db, session)
+
+    body = payload.model_dump(exclude_none=True)
+    body["thread_id"] = session.thread_id
+    body["conversation_id"] = session.id
+    body["context_window"] = context_window
+
+    try:
+        result = await _proxy_bow_http(
+            "POST",
+            "/agent/chat",
+            user,
+            token,
+            json_body=body,
+            trace_headers=_trace_headers_from_request(request),
+        )
+    except HTTPException:
+        raise
+
+    reply_text = (result.get("reply") or result.get("response") or result.get("message") or "").strip()
+    if reply_text:
+        conversation_memory.append_message(db, session, "assistant", reply_text)
+
+    result.setdefault("thread_id", session.thread_id)
+    result["conversation_id"] = session.id
+    result["booking_id"] = session.booking_id
+    result["conversation_status"] = session.status
+    return result
 
 
 @router.post(f"{settings.api_prefix}/agent/confirm")
@@ -154,16 +185,18 @@ async def agent_thread_gateway(
 @router.get(f"{settings.api_prefix}/agent/sessions")
 async def agent_sessions_gateway(
     request: Request,
-    limit: int = 20,
+    limit: int = 50,
+    status_filter: str = "all",
+    booking_id: str | None = None,
+    db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
-    token: str = Depends(get_auth_token),
 ):
-    return await _proxy_bow_http(
-        "GET",
-        f"/agent/sessions?limit={max(1, min(limit, 100))}",
+    return conversation_memory.list_user_sessions(
+        db,
         user,
-        token,
-        trace_headers=_trace_headers_from_request(request),
+        status_filter=status_filter,
+        booking_id=booking_id,
+        limit=limit,
     )
 
 
@@ -171,16 +204,38 @@ async def agent_sessions_gateway(
 async def agent_session_messages_gateway(
     thread_id: str,
     request: Request,
+    db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
-    token: str = Depends(get_auth_token),
 ):
-    return await _proxy_bow_http(
-        "GET",
-        f"/agent/sessions/{thread_id}/messages",
+    return conversation_memory.get_session_messages(db, user, thread_id)
+
+
+@router.post(f"{settings.api_prefix}/agent/sessions/{{thread_id}}/messages", status_code=201)
+async def append_agent_session_message(
+    thread_id: str,
+    payload: ConversationMessageCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    session = conversation_memory.get_or_create_session(
+        db,
         user,
-        token,
-        trace_headers=_trace_headers_from_request(request),
+        thread_id,
+        booking_id=payload.booking_id,
     )
+    msg = conversation_memory.append_message(db, session, payload.role, payload.content)
+    return {
+        "id": msg.id,
+        "conversation_id": session.id,
+        "thread_id": session.thread_id,
+        "booking_id": session.booking_id,
+        "status": session.status,
+        "seq": msg.seq,
+        "role": msg.role,
+        "sender_type": "customer" if msg.role == "user" else "chatbot",
+        "content": msg.content,
+        "created_at": msg.created_at.isoformat() if msg.created_at else None,
+    }
 
 
 @router.get(f"{settings.api_prefix}/agent/metrics")

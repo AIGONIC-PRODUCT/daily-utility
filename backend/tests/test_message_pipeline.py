@@ -338,6 +338,31 @@ class MessagePipelineTests(unittest.TestCase):
              patch.object(settings, "jwt_secret", "a-strong-production-secret-at-least-32-bytes"):
             validate_production_security()
 
+    def test_startup_validates_service_auth_secret_without_leaking(self):
+        from app.main import validate_service_auth_config
+
+        with patch.object(settings, "app_env", "development"), \
+             patch.object(settings, "service_auth_secret", ""):
+            with self.assertRaises(RuntimeError) as ctx:
+                validate_service_auth_config()
+            self.assertIn("SERVICE_AUTH_SECRET", str(ctx.exception))
+
+        short_val = "short-secret-value"
+        with patch.object(settings, "app_env", "production"), \
+             patch.object(settings, "service_auth_secret", short_val):
+            with self.assertRaises(RuntimeError) as ctx:
+                validate_service_auth_config()
+            self.assertNotIn(short_val, str(ctx.exception))
+
+        with patch.object(settings, "app_env", "production"), \
+             patch.object(settings, "service_auth_secret", "replace-with-shared-service-secret"):
+            with self.assertRaises(RuntimeError):
+                validate_service_auth_config()
+
+        with patch.object(settings, "app_env", "development"), \
+             patch.object(settings, "service_auth_secret", "a-strong-dev-service-secret-at-least-32-bytes"):
+            validate_service_auth_config()
+
 
 if __name__ == "__main__":
     unittest.main()

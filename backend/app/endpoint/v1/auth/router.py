@@ -21,6 +21,7 @@ from app.endpoint.v1.shared import (
     _user_data,
     _validate_uploaded_file,
 )
+from app.core.phone import normalize_mobile_number
 from app.core.security import create_mcp_token
 from app.schemas import _normalize_email
 
@@ -36,9 +37,10 @@ def auth_config():
 
 @router.post(f"{settings.api_prefix}/auth/otp/send", response_model=OtpSendResponse)
 def send_otp(payload: OtpSendRequest, db: Session = Depends(get_db)):
-    mobile = payload.mobile.replace(" ", "").replace("-", "")
-    if not mobile.startswith("+") or not mobile[1:].isdigit():
-        raise HTTPException(status_code=422, detail="Use an international mobile number such as +919876543210")
+    try:
+        mobile = normalize_mobile_number(payload.mobile)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if payload.purpose == "register" and db.scalar(select(User.id).where(User.mobile == mobile)):
         raise HTTPException(status_code=409, detail=DUPLICATE_MOBILE_MESSAGE)
     if payload.purpose == "login" and not db.scalar(select(User.id).where(User.mobile == mobile, User.is_active.is_(True))):
@@ -67,18 +69,22 @@ def send_otp(payload: OtpSendRequest, db: Session = Depends(get_db)):
     row = OtpCode(mobile=mobile, purpose=payload.purpose, code_hash=otp_hash(mobile, payload.purpose, code), expires_at=now_utc() + timedelta(minutes=settings.otp_expire_minutes))
     db.add(row)
     db.flush()
-    try:
-        _send_otp_sms(mobile, code)
-    except HTTPException:
-        db.rollback()
-        raise
+    if not settings.is_test_otp_mobile(mobile):
+        try:
+            _send_otp_sms(mobile, code)
+        except HTTPException:
+            db.rollback()
+            raise
     db.commit()
     return {"message": "Verification code sent", "expires_in_seconds": settings.otp_expire_minutes * 60}
 
 
 @router.post(f"{settings.api_prefix}/auth/otp/verify")
 def verify_otp(payload: OtpVerifyRequest, db: Session = Depends(get_db), response: Response = None):  # type: ignore[assignment]
-    mobile = payload.mobile.replace(" ", "").replace("-", "")
+    try:
+        mobile = normalize_mobile_number(payload.mobile)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     row = _check_otp(db, mobile, payload.purpose, payload.otp)
     if payload.purpose == "register":
         row.verified = True
@@ -103,7 +109,10 @@ def verify_otp(payload: OtpVerifyRequest, db: Session = Depends(get_db), respons
 def login_otp(payload: OtpVerifyRequest, response: Response, db: Session = Depends(get_db)):
     if payload.purpose != "login":
         raise HTTPException(status_code=422, detail="Login requires an OTP sent for login")
-    mobile = payload.mobile.replace(" ", "").replace("-", "")
+    try:
+        mobile = normalize_mobile_number(payload.mobile)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     row = _check_otp(db, mobile, "login", payload.otp)
     user = db.scalar(select(User).where(User.mobile == mobile, User.is_active.is_(True)))
     if not user:
@@ -129,7 +138,10 @@ def check_email_availability(payload: EmailCheckRequest, db: Session = Depends(g
 
 @router.post(f"{settings.api_prefix}/auth/register", status_code=201)
 def register(payload: RegisterRequest, db: Session = Depends(get_db), response: Response = None):  # type: ignore[assignment]
-    mobile = payload.mobile.replace(" ", "").replace("-", "")
+    try:
+        mobile = normalize_mobile_number(payload.mobile)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     otp = _check_otp(db, mobile, "register", payload.otp, require_verified=True)
     if payload.purpose != "register":
         raise HTTPException(status_code=422, detail="Registration requires a registration verification code")
@@ -213,9 +225,10 @@ async def register_worker_with_documents(
 ):
     if purpose != "register":
         raise HTTPException(status_code=422, detail="Registration requires a registration verification code")
-    clean_mobile = mobile.replace(" ", "").replace("-", "").strip()
-    if len(clean_mobile) < 8 or not clean_mobile.startswith("+") or not clean_mobile[1:].isdigit():
-        raise HTTPException(status_code=422, detail="Use an international mobile number such as +919876543210")
+    try:
+        clean_mobile = normalize_mobile_number(mobile)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if len(otp.strip()) != 6 or not otp.strip().isdigit():
         raise HTTPException(status_code=422, detail="Enter the 6-digit verification code")
     clean_name = name.strip()

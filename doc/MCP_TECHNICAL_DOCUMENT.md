@@ -52,7 +52,7 @@ sequenceDiagram
     participant BOW as "BOW (Aigonic-daily-utility)"
     participant MCP as "MCP Server (Aigonic-mcp :8001)"
     participant BE as "Backend (Aigonic-backend :8000)"
-    participant PG as "PostgreSQL (Aigonic)"
+    participant PG as "PostgreSQL (wrkconnect)"
 
     BOW->>MCP: POST /mcp (Bearer mcp_token + X-Service-Token + traceparent)
     MCP->>MCP: AuthASGIMiddleware validates X-Service-Token & mcp_token

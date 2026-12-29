@@ -23,7 +23,7 @@ bow/
 ## Prerequisites
 
 - **Python 3.12+** and **[`uv`](https://docs.astral.sh/uv/)**
-- **PostgreSQL 16+** running locally with the `Aigonic` database
+- **PostgreSQL 16+** running locally with the `wrkconnect` database
 - **Backend API** (`../backend`) running on `http://127.0.0.1:8000`
 - **MCP Server** (`../mcp`) running on `http://127.0.0.1:8001/mcp`
 
@@ -55,7 +55,7 @@ Required environment variables:
 - **LLM / Gemini**: `GEMINI_API_KEY`, `GEMINI_MODEL` (use a `generateContent`-compatible model for text/tool orchestration)
 - **Service URLs & Ports**: `HOST=0.0.0.0`, `PORT=8002`, `BACKEND_URL=http://127.0.0.1:8000`, `MCP_SERVER_URL=http://127.0.0.1:8001/mcp`
 - **Shared Auth Secrets** *(must match `backend/.env` and `mcp/.env`)*: `JWT_SECRET` (recommended >= 32 bytes), `SERVICE_AUTH_SECRET`
-- **Database**: `DATABASE_URL=postgresql://postgres@localhost:5432/Aigonic`
+- **Database**: `DATABASE_URL=postgresql://postgres@localhost:5432/wrkconnect`
 - **Observability**: `LOGFIRE_TOKEN`, `LOGFIRE_SERVICE_NAME=Aigonic-daily-utility`, `LOGFIRE_SERVICE_VERSION=1.0.0`, and optional `LANGCHAIN_TRACING_V2` / `LANGCHAIN_API_KEY` / `LANGCHAIN_PROJECT=bow`
 
 ## Running the Full Stack (Startup Order)

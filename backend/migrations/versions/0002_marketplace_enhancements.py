@@ -1,4 +1,4 @@
-"""Add core marketplace enhancements and remove obsolete Care/Rewards/Wallet tables if present."""
+"""Add core marketplace enhancements (non-destructive; legacy tables preserved)."""
 from alembic import op
 
 from app.db.session import Base, migrate_existing_schema

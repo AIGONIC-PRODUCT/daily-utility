@@ -2,9 +2,46 @@ from sqlalchemy.exc import IntegrityError
 from fastapi import APIRouter
 from app.endpoint.v1.shared import *
 from app.endpoint.v1.shared import _get_booking, _notify, _user_data, _users_data
-from app.schemas import DeviceTokenCreate, WorkerAvailabilityUpdate
+from app.schemas import DeviceTokenCreate, UserLocationUpdate, WorkerAvailabilityUpdate
 
 router = APIRouter()
+
+
+@router.get(f"{settings.api_prefix}/profile/location")
+def get_user_location(user: User = Depends(get_current_user)):
+    if user.location_latitude is None and user.location_longitude is None and not user.location_address:
+        return None
+    return {
+        "latitude": float(user.location_latitude) if user.location_latitude is not None else None,
+        "longitude": float(user.location_longitude) if user.location_longitude is not None else None,
+        "address": user.location_address or "",
+        "updated_at": user.location_updated_at.isoformat() if user.location_updated_at else None,
+    }
+
+
+@router.put(f"{settings.api_prefix}/profile/location")
+def update_user_location(payload: UserLocationUpdate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    user.location_latitude = payload.latitude
+    user.location_longitude = payload.longitude
+    user.location_address = payload.address
+    user.location_updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(user)
+    return {
+        "latitude": float(user.location_latitude) if user.location_latitude is not None else None,
+        "longitude": float(user.location_longitude) if user.location_longitude is not None else None,
+        "address": user.location_address or "",
+        "updated_at": user.location_updated_at.isoformat() if user.location_updated_at else None,
+    }
+
+
+@router.delete(f"{settings.api_prefix}/profile/location", status_code=204)
+def delete_user_location(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    user.location_latitude = None
+    user.location_longitude = None
+    user.location_address = None
+    user.location_updated_at = None
+    db.commit()
 
 
 @router.get(f"{settings.api_prefix}/profile/worker-location")

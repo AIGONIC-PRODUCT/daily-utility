@@ -22,7 +22,9 @@ import { BottomSheet } from './components/ui/BottomSheet';
 import { ThemeToggle } from './components/ui/ThemeToggle';
 import { LanguageToggle } from './components/ui/LanguageToggle';
 import { HomeLiveLocationBar, TopLocationChip } from './components/ui/LiveLocationControl';
-import { startLiveLocationTracking, useLiveLocationStore } from './features/location/live-location-store';
+import { CountryPhoneInput } from './components/ui/CountryPhoneInput';
+import { clearStoredLocation, hydrateSavedLocation, useLiveLocationStore } from './features/location/live-location-store';
+import { DEFAULT_COUNTRY, splitE164, validatePhoneForCountry, type CountryOption, addressSchema, nameSchema, otpSchema } from './features/validation/schemas';
 import { SplashScreen } from './screens/SplashScreen';
 import { VoiceAssistantMode, type VoiceTurnResult } from './components/organisms/VoiceAssistantMode';
 import type { SavedAddress } from './components/organisms/ProfileAddresses';
@@ -133,8 +135,8 @@ function loadRazorpayCheckout(): Promise<void> {
   });
 }
 
-const customerLinks = [{ to: '/', label: 'Home', icon: Home }, { to: '/services', label: 'Services', icon: Wrench }, { to: '/bookings', label: 'Bookings', icon: CalendarDays }, { to: '/notifications', label: 'Alerts', icon: Bell }, { to: '/profile', label: 'Profile', icon: UserRound }];
-const workerLinks = [{ to: '/', label: 'Home', icon: Home }, { to: '/payments', label: 'Payments', icon: Wallet }, { to: '/bookings', label: 'History', icon: CalendarDays }, { to: '/notifications', label: 'Alerts', icon: Bell }, { to: '/profile', label: 'Profile', icon: UserRound }];
+const customerLinks = [{ to: '/', label: 'Home', icon: Home }, { to: '/services', label: 'Services', icon: Wrench }, { to: '/bookings', label: 'Bookings', icon: CalendarDays }, { to: '/profile', label: 'Profile', icon: UserRound }];
+const workerLinks = [{ to: '/', label: 'Home', icon: Home }, { to: '/payments', label: 'Payments', icon: Wallet }, { to: '/bookings', label: 'History', icon: CalendarDays }, { to: '/profile', label: 'Profile', icon: UserRound }];
 const agencyLinks = [{ to: '/', label: 'Overview', icon: Activity }, { to: '/bookings', label: 'Bookings', icon: CalendarDays }, { to: '/workers', label: 'Worker approval', icon: Users }, { to: '/admin/users', label: 'Users', icon: Users }, { to: '/admin/services', label: 'Services', icon: Wrench }, { to: '/analytics', label: 'Analytics', icon: Activity }, { to: '/profile', label: 'Profile', icon: UserRound }];
 
 function App() {
@@ -186,29 +188,86 @@ function App() {
   const isHomePage = location.pathname === '/' || !/^\/(services|service\/|jobs|payments|bookings|booking\/|track\/|notifications|profile|workers|analytics|admin\/|settings|splash)/.test(location.pathname);
   const isWorkerDashboardHeader = user?.role === 'worker' && (location.pathname === '/' || location.pathname === '/jobs');
   const isProtectedPath = (pathname: string) => /^\/(bookings|booking\/|jobs|payments|profile|notifications|workers$|analytics|admin\/|settings)/.test(pathname);
+  const historyDepthRef = useRef(0);
+  const lastLocationKeyRef = useRef(location.key);
+  useEffect(() => {
+    if (location.key !== lastLocationKeyRef.current) {
+      lastLocationKeyRef.current = location.key;
+      historyDepthRef.current += 1;
+    }
+  }, [location.key]);
+  useEffect(() => {
+    if (user?.saved_location) {
+      hydrateSavedLocation(user.saved_location);
+    }
+  }, [user?.id, user?.saved_location]);
+  const goBackRef = useRef<() => void>(() => undefined);
+  const chatOpenRef = useRef(chatOpen);
+  chatOpenRef.current = chatOpen;
+  const pathnameRef = useRef(location.pathname);
+  pathnameRef.current = location.pathname;
   useEffect(() => {
     const capApp = (window as unknown as {
       Capacitor?: {
         Plugins?: {
           App?: {
-            addListener?: (eventName: string, cb: (event: { url?: string }) => void) => Promise<{ remove: () => void }> | { remove: () => void };
+            addListener?: (
+              eventName: string,
+              cb: (event: { url?: string; canGoBack?: boolean }) => void,
+            ) => Promise<{ remove: () => void }> | { remove: () => void };
+            exitApp?: () => void;
           };
         };
       };
     }).Capacitor?.Plugins?.App;
     if (!capApp?.addListener) return undefined;
-    let handle: { remove: () => void } | undefined;
+    let cancelled = false;
+    let urlHandle: { remove: () => void } | undefined;
+    let backHandle: { remove: () => void } | undefined;
     Promise.resolve(capApp.addListener('appUrlOpen', ({ url }) => {
       if (!url) return;
       const match = url.match(/\/track\/([A-Za-z0-9_-]+)/) || url.match(/^dailyutility:\/\/track\/([A-Za-z0-9_-]+)/i);
       if (match?.[1]) navigate(`/track/${encodeURIComponent(match[1])}`, { replace: true });
-    })).then((res) => { handle = res; }).catch(() => undefined);
-    return () => { handle?.remove?.(); };
+    })).then((res) => {
+      if (cancelled) res?.remove?.();
+      else urlHandle = res;
+    }).catch(() => undefined);
+    Promise.resolve(capApp.addListener('backButton', ({ canGoBack }) => {
+      if (chatOpenRef.current) {
+        setChatOpen(false);
+        return;
+      }
+      const openDialog = document.querySelector('[role="dialog"]');
+      if (openDialog) {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        return;
+      }
+      const path = pathnameRef.current;
+      const isRootScreen = path === '/' || path === '/login' || path === '/onboarding';
+      if (path === '/register' || path === '/admin/login') {
+        if (historyDepthRef.current > 0 || canGoBack) {
+          historyDepthRef.current = Math.max(0, historyDepthRef.current - 1);
+          navigate(-1);
+        } else {
+          navigate('/login', { replace: true });
+        }
+        return;
+      }
+      if (!isRootScreen) {
+        goBackRef.current();
+        return;
+      }
+      capApp.exitApp?.();
+    })).then((res) => {
+      if (cancelled) res?.remove?.();
+      else backHandle = res;
+    }).catch(() => undefined);
+    return () => {
+      cancelled = true;
+      urlHandle?.remove?.();
+      backHandle?.remove?.();
+    };
   }, [navigate]);
-  useEffect(() => {
-    if (isAuth) return undefined;
-    return startLiveLocationTracking();
-  }, [isAuth]);
   useEffect(() => {
     const token = getAccessToken();
     if (!token) {
@@ -258,22 +317,32 @@ function App() {
   const logout = () => {
     api('/auth/logout', { method: 'POST' }).catch(() => undefined);
     clearSession();
+    clearStoredLocation();
+    historyDepthRef.current = 0;
     queryClient.clear();
     toast.success('You’re signed out.');
-    navigate('/login');
+    navigate('/login', { replace: true });
   };
   const goBack = () => {
     const fallbacks: Array<[RegExp, string]> = [
       [/^\/service\/[^/]+$/, '/services'],
+      [/^\/booking\/[^/]+\/completed$/, '/bookings'],
       [/^\/booking\/[^/]+$/, '/bookings'],
-      [/^\/admin\/(?:users|services)$/, '/'],
-      [/^\/(?:services|bookings|jobs|notifications|profile|workers|analytics|settings)$/, '/'],
+      [/^\/workers\/[^/]+$/, '/services'],
+      [/^\/admin\/(?:users|services|reports\/)/, '/'],
+      [/^\/(?:services|bookings|jobs|payments|notifications|profile|workers|analytics|settings)$/, '/'],
     ];
     const fallback = fallbacks.find(([pattern]) => pattern.test(location.pathname))?.[1] || '/';
-    if (location.key === 'default') navigate(fallback);
-    else navigate(-1);
+    if (location.key === 'default' || historyDepthRef.current <= 0) {
+      navigate(fallback, { replace: true });
+    } else {
+      historyDepthRef.current = Math.max(0, historyDepthRef.current - 1);
+      navigate(-1);
+    }
   };
+  goBackRef.current = goBack;
   if (checking) return <div className="boot"><img src={photo('logo.webp')} alt="" /><span>Daily Utility</span></div>;
+  if (!isAuth && !user) return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
   return <LazyMotion features={domAnimation} strict><div className="app-frame" inert={chatOpen || undefined}>
     {!online && <div className="offline-banner" role="status">{tx('You’re offline. Showing saved service information.')}</div>}
     {isPublicShare && (
@@ -285,9 +354,9 @@ function App() {
     {!isAuth && <>
       <aside className="sidebar" aria-label="Main navigation">
         <div className="brand"><img src={photo('logo.webp')} alt="" /><span>daily<span>utility</span></span></div>
-        <p className="nav-caption">{tx('WORKSPACE')}</p>{links.map(({ to, label, icon: Icon }) => <NavLink end={to === '/'} to={to} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`} key={to}><Icon size={19} strokeWidth={1.8} /><span>{tx(label)}</span>{to === '/notifications' && unreadNotificationCount > 0 && <i className="nav-dot" />}</NavLink>)}
+        <p className="nav-caption">{tx('WORKSPACE')}</p>{links.map(({ to, label, icon: Icon }) => <NavLink end={to === '/'} to={to} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`} key={to}><Icon size={19} strokeWidth={1.8} /><span>{tx(label)}</span></NavLink>)}
         <div className="side-help"><span className="help-icon"><Headphones size={19} /></span><b>{tx('Need a hand?')}</b><small>{tx('We’re here to help.')}</small><button onClick={() => setChatOpen(true)}>{tx('Visit help centre')} <ArrowRight size={14} /></button></div>
-        <button className="profile-mini" onClick={() => navigate('/profile')}><span className="avatar">{initials(user?.name)}</span><span><b>{user?.name || 'Guest'}</b><small>{titleCase(user?.role || 'visitor')}</small></span><ChevronRight size={16} /></button>
+        <button className="profile-mini" onClick={() => navigate('/profile')}><span className="avatar">{initials(user?.name)}</span><span><b>{user?.name || ''}</b><small>{titleCase(user?.role || '')}</small></span><ChevronRight size={16} /></button>
       </aside>
       <header className={`topbar ${isWorkerDashboardHeader ? 'is-worker-mobile-header' : ''}`}><div className="topbar-left">{!isHomePage && <IconButton className="page-back-button" label="Go back" onClick={goBack}><ArrowLeft/></IconButton>}<span className="breadcrumb">{tx(titleCase(location.pathname.split('/')[1] || 'Home'))}</span></div><div className="topbar-actions"><TopLocationChip />{isWorkerDashboardHeader && <div className="worker-mobile-header-center"><WorkerAvailabilityControl user={user} /></div>}<IconButton className="topbar-notifications-btn" label={unreadNotificationCount ? `Open notifications, ${unreadNotificationCount} unread` : 'Open notifications'} onClick={() => navigate('/notifications')}><Bell />{unreadNotificationCount > 0 && <i className="badge-dot" />}</IconButton></div></header>
     </>}
@@ -315,11 +384,11 @@ function App() {
     {!isAuth && <nav className="bottom-nav" aria-label={tx('Mobile navigation')}>{links.map(({ to, label, icon: Icon }) => <NavLink end={to === '/'} to={to} key={to} className={({ isActive }) => `bottom-link ${isActive ? 'active' : ''}`}><span><Icon size={20} /></span><small>{tx(label)}</small></NavLink>)}</nav>}
     {!isAuth && <button className="support-fab" aria-label={tx('Help')} title={tx('Open Daily Utility Assistant')} onClick={() => setChatOpen(true)}><Headphones size={20} /><span>{tx('Help')}</span></button>}
   </div>
-  {chatOpen && <Assistant user={user} onNavigate={() => setChatOpen(false)} onClose={() => setChatOpen(false)} />}
+  {chatOpen && user && <Assistant user={user} onNavigate={() => setChatOpen(false)} onClose={() => setChatOpen(false)} />}
   </LazyMotion>;
 }
 
-function initials(name?: string) { return (name || 'Guest').split(' ').map((part) => part[0]).slice(0, 2).join('').toUpperCase(); }
+function initials(name?: string) { return (name || 'U').split(' ').map((part) => part[0]).slice(0, 2).join('').toUpperCase(); }
 function HomeScreen() {
   useTranslation();
   const [query, setQuery] = useState('');
@@ -501,13 +570,19 @@ function BookingRequest({service,onDone}:{service:Service;onDone:()=>void}) {
   const queryClient = useQueryClient();
   const [date,setDate]=useState('');
   const [bookingType,setBookingType]=useState<'scheduled'|'instant'>('scheduled');
-  const [address,setAddress]=useState('');
+  const liveLoc=useLiveLocationStore();
+  const initialAddr=user?.saved_location?.address||((liveLoc.status==='saved'||liveLoc.status==='active')?liveLoc.label:'');
+  const initialCoords=user?.saved_location?.latitude!=null&&user?.saved_location?.longitude!=null
+    ?{latitude:user.saved_location.latitude,longitude:user.saved_location.longitude}
+    :((liveLoc.status==='saved'||liveLoc.status==='active')&&liveLoc.coords?{latitude:liveLoc.coords.latitude,longitude:liveLoc.coords.longitude}:{latitude:null,longitude:null});
+  const [address,setAddress]=useState(initialAddr);
   const [selectedAddress,setSelectedAddress]=useState('');
   const [savedAddresses,setSavedAddresses]=useState<SavedAddress[]>([]);
-  const [coordinates,setCoordinates]=useState<{latitude:number|null;longitude:number|null}>({latitude:null,longitude:null});
+  const [coordinates,setCoordinates]=useState<{latitude:number|null;longitude:number|null}>(initialCoords);
   const [busy,setBusy]=useState(false);
   const submitLockRef = useRef(false);
   const [error,setError]=useState('');
+  const [fieldErrors,setFieldErrors]=useState<Record<string,string>>({});
   const [locating,setLocating]=useState(false);
   const [locationMessage,setLocationMessage]=useState('');
   useEffect(()=>{
@@ -517,11 +592,24 @@ function BookingRequest({service,onDone}:{service:Service;onDone:()=>void}) {
   const submit=async(e:React.FormEvent)=>{
     e.preventDefault();
     if(busy || submitLockRef.current) return;
-    const trimmedAddress = address.trim();
-    if(trimmedAddress.length < 4){
-      setError(tx('Please enter your service address (at least 4 characters) or use current location.'));
+    const nextErrors:Record<string,string>={};
+    const addrParsed=addressSchema.safeParse(address);
+    if(!addrParsed.success) nextErrors.address=addrParsed.error.issues[0]?.message||'Enter a valid service address.';
+    if(bookingType==='scheduled'){
+      if(!date) nextErrors.date='Choose a preferred date and time.';
+      else{
+        const dt=new Date(date);
+        if(Number.isNaN(dt.getTime())) nextErrors.date='Enter a valid date and time.';
+        else if(dt.getTime()<Date.now()-60_000) nextErrors.date='Choose a future date and time.';
+      }
+    }
+    if(Object.keys(nextErrors).length){
+      setFieldErrors(nextErrors);
+      setError('');
       return;
     }
+    setFieldErrors({});
+    const trimmedAddress = address.trim();
     submitLockRef.current = true;
     setBusy(true);
     setError('');
@@ -581,9 +669,9 @@ function BookingRequest({service,onDone}:{service:Service;onDone:()=>void}) {
       <button type="button" className={bookingType==='scheduled'?'selected':''} aria-pressed={bookingType==='scheduled'} onClick={()=>setBookingType('scheduled')}><CalendarDays size={16}/> {tx('Schedule')}</button>
       <button type="button" className={bookingType==='instant'?'selected':''} aria-pressed={bookingType==='instant'} onClick={()=>setBookingType('instant')}><Clock3 size={16}/> {tx('Book now')}</button>
     </div>
-    {bookingType==='scheduled'&&<Input label="Preferred date and time" type="datetime-local" required value={date} onChange={(event)=>setDate(event.target.value)}/>}
-    {savedAddresses.length>0&&<label className="field"><span>{tx('Choose a saved address')}</span><select aria-label={tx('Choose a saved address')} value={selectedAddress} onChange={(event)=>{const selected=savedAddresses.find((item)=>item.id===event.target.value);setSelectedAddress(event.target.value);setLocationMessage('');if(selected){setAddress(selected.address);setCoordinates({latitude:selected.latitude??null,longitude:selected.longitude??null});}else{setCoordinates({latitude:null,longitude:null});}}}><option value="">{tx('Enter another address')}</option>{savedAddresses.map((item)=><option value={item.id} key={item.id}>{item.label} · {item.address}</option>)}</select></label>}
-    <Input label="Service address (required)" required placeholder="Street, area, city" value={address} onChange={(event)=>{setSelectedAddress('');if(!event.target.value.trim())setLocationMessage('');setAddress(event.target.value);}}/>
+    {bookingType==='scheduled'&&<div><Input label="Preferred date and time" type="datetime-local" required value={date} aria-invalid={Boolean(fieldErrors.date)} onChange={(event)=>{setDate(event.target.value);if(fieldErrors.date)setFieldErrors((f)=>({...f,date:''}));}}/>{fieldErrors.date&&<p role="alert" className="form-error field-inline-error">{tx(fieldErrors.date)}</p>}</div>}
+    {savedAddresses.length>0&&<label className="field"><span>{tx('Choose a saved address')}</span><select aria-label={tx('Choose a saved address')} value={selectedAddress} onChange={(event)=>{const selected=savedAddresses.find((item)=>item.id===event.target.value);setSelectedAddress(event.target.value);setLocationMessage('');if(selected){setAddress(selected.address);setCoordinates({latitude:selected.latitude??null,longitude:selected.longitude??null});if(fieldErrors.address)setFieldErrors((f)=>({...f,address:''}));}else{setCoordinates({latitude:null,longitude:null});}}}><option value="">{tx('Enter another address')}</option>{savedAddresses.map((item)=><option value={item.id} key={item.id}>{item.label} · {item.address}</option>)}</select></label>}
+    <div><Input label="Service address (required)" required placeholder="Street, area, city" value={address} aria-invalid={Boolean(fieldErrors.address)} onChange={(event)=>{setSelectedAddress('');if(!event.target.value.trim())setLocationMessage('');setAddress(event.target.value);if(fieldErrors.address)setFieldErrors((f)=>({...f,address:''}));}}/>{fieldErrors.address&&<p role="alert" className="form-error field-inline-error">{tx(fieldErrors.address)}</p>}</div>
     <div className="booking-location-tools"><Button kind="secondary" type="button" disabled={locating} onClick={() => void captureLocation()}>{locating?<RefreshCw size={16} className="is-spinning"/>:<MapPin size={16}/>}{tx(locating?'Detecting current location…':'Use current location')}</Button>{locationMessage?<small className="location-confirm-hint" role="status"><Check size={14}/> {locationMessage}</small>:<small>{tx('Tap to auto-fill your current service address, or enter it manually above.')}</small>}</div>
     {error&&<p role="alert" className="form-error">{error}</p>}
     <Button type="submit" disabled={busy}>{tx(busy?'Sending request…':bookingType==='instant'?'Request instant service':'Schedule service')} <ArrowRight size={16}/></Button>
@@ -2392,28 +2480,39 @@ const MUTATING_AGENT_TOOLS = new Set([
   'toggle_worker_availability',
 ]);
 
-function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigate: () => void; onClose: () => void }) {
+type SavedChatSession = {
+  id: string;
+  conversation_id: string;
+  thread_id: string;
+  booking_id?: string | null;
+  booking_code?: string | null;
+  booking_status?: string | null;
+  service_name?: string | null;
+  status: string;
+  message_count: number;
+  last_message_preview?: string;
+  updated_at?: string | null;
+  closed_at?: string | null;
+};
+
+function Assistant({ user, onNavigate, onClose }: { user: User; onNavigate: () => void; onClose: () => void }) {
   useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const dialogRef = useRef<HTMLElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const isSignedInAgent = Boolean(user && getAccessToken());
-  const storageThreadKey = `worker-connect.assistant-thread:${user?.id || 'guest'}`;
+  const storageThreadKey = `worker-connect.assistant-thread:${user.id}`;
 
   const buildWelcomeBubble = (): AssistantBubble => {
-    const chips = !isSignedInAgent
-      ? QUICK_HELP_OPTIONS
-      : user?.role === 'worker'
-        ? AGENT_WORKER_QUICK_OPTIONS
-        : user?.role === 'agency'
-          ? AGENT_AGENCY_QUICK_OPTIONS
-          : AGENT_CUSTOMER_QUICK_OPTIONS;
+    const chips = user.role === 'worker'
+      ? AGENT_WORKER_QUICK_OPTIONS
+      : user.role === 'agency'
+        ? AGENT_AGENCY_QUICK_OPTIONS
+        : AGENT_CUSTOMER_QUICK_OPTIONS;
     return {
       from: 'assistant',
       text: `${tx('Hello! Welcome to Daily Utility. 👋')}\n${tx("I'm your service assistant. How can I help you today?")}`,
       quickReplies: chips.map((item) => tx(item)),
-      ...(!isSignedInAgent ? { actions: [{ label: tx('Sign in to Book'), path: '/login' }] } : {}),
     };
   };
 
@@ -2421,47 +2520,80 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
   const [input, setInput] = useState('');
   const [voiceMode, setVoiceMode] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [sessions, setSessions] = useState<SavedChatSession[]>([]);
+  const [activeBookingMeta, setActiveBookingMeta] = useState<{ booking_id?: string | null; booking_code?: string | null; service_name?: string | null; status?: string } | null>(null);
   const [threadId, setThreadId] = useState<string | null>(() => {
-    if (typeof sessionStorage === 'undefined' || !isSignedInAgent) return null;
-    return sessionStorage.getItem(storageThreadKey);
+    if (typeof localStorage === 'undefined') return null;
+    return localStorage.getItem(storageThreadKey);
   });
 
   const persistThreadId = (nextThreadId: string | null) => {
     setThreadId(nextThreadId);
-    if (typeof sessionStorage === 'undefined') return;
-    if (nextThreadId && isSignedInAgent) sessionStorage.setItem(storageThreadKey, nextThreadId);
-    else sessionStorage.removeItem(storageThreadKey);
+    if (typeof localStorage === 'undefined') return;
+    if (nextThreadId) localStorage.setItem(storageThreadKey, nextThreadId);
+    else localStorage.removeItem(storageThreadKey);
+  };
+
+  const loadHistory = async () => {
+    setHistoryLoading(true);
+    setHistoryError('');
+    try {
+      const res = await api<{ sessions?: SavedChatSession[] }>('/agent/sessions?limit=50');
+      setSessions(res.sessions || []);
+    } catch (cause) {
+      setHistoryError(cause instanceof Error ? cause.message : tx('Could not load conversation history.'));
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const loadSessionMessages = async (targetThreadId: string) => {
+    setBusy(true);
+    try {
+      const res = await api<{
+        thread_id?: string;
+        status?: string;
+        booking_id?: string | null;
+        booking_code?: string | null;
+        service_name?: string | null;
+        messages?: Array<{ role?: string; content?: string }>;
+        pending_action?: AssistantPendingAction | null;
+      }>(`/agent/sessions/${encodeURIComponent(targetThreadId)}/messages`);
+      persistThreadId(res.thread_id || targetThreadId);
+      setActiveBookingMeta({
+        booking_id: res.booking_id,
+        booking_code: res.booking_code,
+        service_name: res.service_name,
+        status: res.status || 'active',
+      });
+      const restored = (res.messages || [])
+        .filter((m) => (m.role === 'user' || m.role === 'assistant') && (m.content || '').trim())
+        .map((m, idx, arr): AssistantBubble => ({
+          from: m.role === 'user' ? 'you' : 'assistant',
+          text: String(m.content || '').trim(),
+          ...(idx === arr.length - 1 && m.role === 'assistant' && res.pending_action
+            ? { pendingAction: res.pending_action, threadId: res.thread_id || targetThreadId }
+            : {}),
+        }));
+      setMessages(restored.length > 0 ? [buildWelcomeBubble(), ...restored] : [buildWelcomeBubble()]);
+      setHistoryOpen(false);
+    } catch {
+      persistThreadId(null);
+      setActiveBookingMeta(null);
+    } finally {
+      setBusy(false);
+    }
   };
 
   useEffect(() => {
-    if (!isSignedInAgent || !threadId) return;
-    let cancelled = false;
-    api<{
-      messages?: Array<{ role?: string; content?: string }>;
-      pending_action?: AssistantPendingAction | null;
-    }>(`/agent/sessions/${encodeURIComponent(threadId)}/messages`)
-      .then((res) => {
-        if (cancelled) return;
-        const restored = (res.messages || [])
-          .filter((m) => (m.role === 'user' || m.role === 'assistant') && (m.content || '').trim())
-          .map((m, idx, arr): AssistantBubble => ({
-            from: m.role === 'user' ? 'you' : 'assistant',
-            text: String(m.content || '').trim(),
-            ...(idx === arr.length - 1 && m.role === 'assistant' && res.pending_action
-              ? { pendingAction: res.pending_action, threadId }
-              : {}),
-          }));
-        if (restored.length > 0) {
-          setMessages([buildWelcomeBubble(), ...restored]);
-        }
-      })
-      .catch(() => {
-        // Stale or missing thread on server — reset cleanly on next send.
-      });
-    return () => {
-      cancelled = true;
-    };
-    // Only rehydrate when the dialog opens for a saved thread
+    void loadHistory();
+    if (threadId) {
+      void loadSessionMessages(threadId);
+    }
+    // Rehydrate saved thread and history once when assistant opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -2512,8 +2644,10 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
   const handleResetChat = () => {
     if (busy) return;
     persistThreadId(null);
+    setActiveBookingMeta(null);
     setMessages([buildWelcomeBubble()]);
     setInput('');
+    setHistoryOpen(false);
   };
 
   const send = async (prompt = input): Promise<VoiceTurnResult> => {
@@ -2521,24 +2655,6 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
     if (!text || busy) return { reply: '' };
     setMessages((items) => [...items, { from: 'you', text }]);
     setInput('');
-
-    if (!user || !getAccessToken()) {
-      const signInReply = tx('Please sign in to chat with the Daily Utility BOW assistant.');
-      const signInActions: ChatAction[] = [
-        { label: tx('Sign in'), path: '/login' },
-        { label: tx('Browse Services'), path: '/services' },
-      ];
-      setMessages((items) => [
-        ...items,
-        {
-          from: 'assistant',
-          text: signInReply,
-          actions: signInActions,
-        },
-      ]);
-      return { reply: signInReply, actions: signInActions };
-    }
-
     setBusy(true);
 
     try {
@@ -2548,6 +2664,7 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
         language: i18n.language.split('-')[0],
         mode: voiceMode ? 'voice' : 'text',
         ...(threadId ? { thread_id: threadId } : {}),
+        ...(activeBookingMeta?.booking_id ? { booking_id: activeBookingMeta.booking_id } : {}),
         ...(locationText ? { location: locationText } : {}),
       };
 
@@ -2734,7 +2851,21 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
             </div>
           </div>
           <div className="assistant-topbar-actions">
-            {isSignedInAgent && messages.length > 1 && (
+            <button
+              type="button"
+              className={`assistant-close ${historyOpen ? 'is-active' : ''}`}
+              aria-label={tx('Conversation history')}
+              title={tx('Conversation history')}
+              aria-pressed={historyOpen}
+              onClick={() => {
+                const next = !historyOpen;
+                setHistoryOpen(next);
+                if (next) void loadHistory();
+              }}
+            >
+              <Clock3 size={16} />
+            </button>
+            {messages.length > 1 && (
               <button
                 type="button"
                 className="assistant-close"
@@ -2762,7 +2893,58 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
           </div>
         </header>
 
-        {voiceMode ? (
+        {historyOpen ? (
+          <div className="assistant-history-panel" role="region" aria-label={tx('Saved conversations')}>
+            <div className="assistant-history-header">
+              <strong>{tx('Conversation History')}</strong>
+              <button type="button" className="assistant-action-btn" onClick={handleResetChat}>
+                {tx('New Chat')}
+              </button>
+            </div>
+            {historyLoading ? (
+              <p className="assistant-history-state" role="status">{tx('Loading saved conversations…')}</p>
+            ) : historyError ? (
+              <p className="form-error assistant-history-state" role="alert">{historyError}</p>
+            ) : sessions.length === 0 ? (
+              <p className="assistant-history-state">{tx('No saved conversations yet. Start chatting to save your history.')}</p>
+            ) : (
+              <>
+                {(['active', 'completed'] as const).map((group) => {
+                  const items = sessions.filter((s) =>
+                    group === 'active' ? s.status === 'active' : s.status !== 'active',
+                  );
+                  if (!items.length) return null;
+                  return (
+                    <div className="assistant-history-group" key={group}>
+                      <small className="assistant-history-group-title">
+                        {group === 'active' ? tx('Active Conversations') : tx('Completed / Archived')}
+                      </small>
+                      {items.map((sess) => (
+                        <button
+                          key={sess.thread_id}
+                          type="button"
+                          className={`assistant-history-item ${sess.thread_id === threadId ? 'is-current' : ''}`}
+                          onClick={() => void loadSessionMessages(sess.thread_id)}
+                        >
+                          <div className="assistant-history-item-top">
+                            <b>{sess.service_name || tx('Service Assistant')}</b>
+                            <span className={`assistant-history-badge is-${sess.status === 'active' ? 'active' : 'completed'}`}>
+                              {sess.status === 'active' ? tx('Active') : tx('Completed')}
+                            </span>
+                          </div>
+                          <small>
+                            {[sess.booking_code, `${sess.message_count} ${tx('messages')}`].filter(Boolean).join(' · ')}
+                          </small>
+                          {sess.last_message_preview && <p>{sess.last_message_preview}</p>}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })}
+              </>
+            )}
+          </div>
+        ) : voiceMode ? (
           <VoiceAssistantMode
             onSendTranscript={(spoken) => send(spoken)}
             onOpenAction={(path) => openPath(path)}
@@ -2770,6 +2952,17 @@ function Assistant({ user, onNavigate, onClose }: { user: User | null; onNavigat
           />
         ) : (
           <>
+            {activeBookingMeta && (activeBookingMeta.booking_code || activeBookingMeta.status === 'completed' || activeBookingMeta.status === 'archived') && (
+              <div className={`assistant-context-banner ${activeBookingMeta.status !== 'active' ? 'is-archived' : ''}`} role="status">
+                <span>
+                  {activeBookingMeta.service_name || tx('Booking')}
+                  {activeBookingMeta.booking_code ? ` · ${activeBookingMeta.booking_code}` : ''}
+                </span>
+                {activeBookingMeta.status && activeBookingMeta.status !== 'active' && (
+                  <b>{tx('Completed · Archived history')}</b>
+                )}
+              </div>
+            )}
             <main className="assistant-stage">
               <div className="assistant-conversation" aria-live="polite">
                 {messages.map((message, index) =>
@@ -3063,8 +3256,12 @@ function Login({onLogin}:{onLogin:(user:User)=>void}) {
   const location=useLocation();
   const redirectTarget=((location.state as {from?:string}|null)?.from||'').startsWith('/')&&!(location.state as {from?:string}|null)?.from?.startsWith('/login')?(location.state as {from?:string}|null)?.from!:'/';
   const prefilledMobile=(location.state as {mobile?:string}|null)?.mobile||'';
+  const initialSplit=splitE164(prefilledMobile);
   const [step,setStep]=useState<'mobile'|'otp'>('mobile');
-  const [mobile,setMobile]=useState(prefilledMobile);
+  const [country,setCountry]=useState<CountryOption>(initialSplit.country);
+  const [localPhone,setLocalPhone]=useState(initialSplit.local);
+  const [mobile,setMobile]=useState(prefilledMobile?normalizeMobileInput(prefilledMobile):'');
+  const [phoneError,setPhoneError]=useState('');
   const [otp,setOtp]=useState('');
   const [busy,setBusy]=useState(false);
   const [resending,setResending]=useState(false);
@@ -3082,8 +3279,12 @@ function Login({onLogin}:{onLogin:(user:User)=>void}) {
   },[resendCooldown]);
 
   const fillTestAccount=(role:'customer'|'worker')=>{
+    const e164=role==='customer'?'+919999999991':'+919999999992';
     setTestRole(role);
-    setMobile(role==='customer'?'+919999999991':'+919999999992');
+    setCountry(DEFAULT_COUNTRY);
+    setLocalPhone(e164.slice(3));
+    setMobile(e164);
+    setPhoneError('');
     setOtp('');
     setError('');
   };
@@ -3091,11 +3292,13 @@ function Login({onLogin}:{onLogin:(user:User)=>void}) {
   const sendLoginOtp=async(event:React.FormEvent)=>{
     event.preventDefault();
     if(busy||submitLockRef.current)return;
-    const normalized=normalizeMobileInput(mobile);
-    if(!isValidInternationalMobile(normalized)){
-      setError(tx('Use an international mobile number such as +919876543210'));
+    const phoneErr=validatePhoneForCountry(country,localPhone);
+    if(phoneErr){
+      setPhoneError(tx(phoneErr));
       return;
     }
+    const normalized=`${country.dial}${localPhone.replace(/\D/g,'')}`;
+    setPhoneError('');
     setMobile(normalized);
     submitLockRef.current=true;
     setBusy(true);
@@ -3136,8 +3339,9 @@ function Login({onLogin}:{onLogin:(user:User)=>void}) {
     event.preventDefault();
     if(busy||submitLockRef.current)return;
     const cleanOtp=otp.replace(/\D/g,'');
-    if(!/^\d{6}$/.test(cleanOtp)){
-      setError(tx('Enter the 6-digit verification code sent to your mobile number.'));
+    const otpCheck=otpSchema.safeParse(cleanOtp);
+    if(!otpCheck.success){
+      setError(tx(otpCheck.error.issues[0]?.message||'Enter the 6-digit verification code.'));
       return;
     }
     submitLockRef.current=true;
@@ -3168,7 +3372,7 @@ function Login({onLogin}:{onLogin:(user:User)=>void}) {
         <p>{step==='mobile'?tx('Enter your registered mobile number to receive a one-time code.'):tx('Enter the 6-digit verification code sent to {{mobile}}.', { mobile })}</p>
         {step==='mobile'&&<>
           {testEnabled&&<div className="test-login"><span>{tx('DEVELOPMENT TEST ACCOUNT')}</span><div><button type="button" className={testRole==='customer'?'selected':''} onClick={()=>fillTestAccount('customer')}>{tx('Customer')}</button><button type="button" className={testRole==='worker'?'selected':''} onClick={()=>fillTestAccount('worker')}>{tx('Worker')}</button></div><small>{tx('Select a test mobile number, then verify using OTP.')}</small></div>}
-          <Input label={tx('Mobile number')} type="tel" autoComplete="tel" required value={mobile} onChange={(event)=>{setMobile(event.target.value);if(error)setError('');}} placeholder="+91 98765 43210"/>
+          <CountryPhoneInput label={tx('Mobile number')} country={country} localNumber={localPhone} required error={phoneError} disabled={busy} onCountryChange={(next)=>{setCountry(next);if(phoneError)setPhoneError('');if(error)setError('');}} onLocalNumberChange={(local,e164)=>{setLocalPhone(local);setMobile(e164);if(phoneError)setPhoneError('');if(error)setError('');}}/>
         </>}
         {step==='otp'&&<>
           <OtpCodeBoxes value={otp} onChange={(next)=>{setOtp(next);if(error)setError('');}} disabled={busy}/>
@@ -3189,7 +3393,11 @@ function Login({onLogin}:{onLogin:(user:User)=>void}) {
 function Register({onLogin}:{onLogin:(user:User)=>void}) {
   const [step,setStep]=useState<1|2|3>(1);
   const [role,setRole]=useState<'customer'|'worker'|''>('');
+  const [country,setCountry]=useState<CountryOption>(DEFAULT_COUNTRY);
+  const [localPhone,setLocalPhone]=useState('');
   const [mobile,setMobile]=useState('');
+  const [phoneError,setPhoneError]=useState('');
+  const [nameError,setNameError]=useState('');
   const [existingAccountMobile,setExistingAccountMobile]=useState('');
   const [otp,setOtp]=useState('');
   const [name,setName]=useState('');
@@ -3210,6 +3418,7 @@ function Register({onLogin}:{onLogin:(user:User)=>void}) {
   const [selectedCategories,setSelectedCategories]=useState<string[]>([]);
   const submittingRef=useRef(false);
   const navigate=useNavigate();
+  const routeLocation=useLocation();
   const servicesQuery=useServices();
   const workerCategories=[...new Set((servicesQuery.data||[]).map((service)=>service.worker_category||service.category).filter(Boolean))];
   const progress=step===1?33:step===2?66:100;
@@ -3270,11 +3479,13 @@ function Register({onLogin}:{onLogin:(user:User)=>void}) {
     event.preventDefault();
     if(busy||submittingRef.current)return;
     if(!role){setError(tx('Choose Customer or Professional to continue.'));return;}
-    const normalized=normalizeMobileInput(mobile);
-    if(!isValidInternationalMobile(normalized)){
-      setError(tx('Use an international mobile number such as +919876543210'));
+    const phoneErr=validatePhoneForCountry(country,localPhone);
+    if(phoneErr){
+      setPhoneError(tx(phoneErr));
       return;
     }
+    const normalized=`${country.dial}${localPhone.replace(/\D/g,'')}`;
+    setPhoneError('');
     setMobile(normalized);
     submittingRef.current=true;
     setBusy(true);
@@ -3350,6 +3561,12 @@ function Register({onLogin}:{onLogin:(user:User)=>void}) {
     event.preventDefault();
     if(submittingRef.current||busy)return;
     if(!role){setError(tx('Choose Customer or Professional to continue.'));setStep(1);return;}
+    const nameCheck=nameSchema.safeParse(name);
+    if(!nameCheck.success){
+      setNameError(tx(nameCheck.error.issues[0]?.message||'Enter your full name (at least 2 characters).'));
+      return;
+    }
+    setNameError('');
     const cleanEmail=email.trim().toLowerCase();
     if(cleanEmail){
       const emailOk=await validateEmailUnique(cleanEmail);
@@ -3416,11 +3633,13 @@ function Register({onLogin}:{onLogin:(user:User)=>void}) {
 
   const handleBack=()=>{
     setError('');
+    setPhoneError('');
+    setNameError('');
     setExistingAccountMobile('');
     setStatusMessage('');
     if(step===1){
-      if(window.history.length>1)navigate(-1);
-      else navigate('/login');
+      if(routeLocation.key!=='default')navigate(-1);
+      else navigate('/login',{replace:true});
       return;
     }
     setStep((current)=>(current===3?2:1));
@@ -3453,7 +3672,7 @@ function Register({onLogin}:{onLogin:(user:User)=>void}) {
               <span className="role-check-indicator" aria-hidden="true">{role==='worker'&&<Check size={14}/>}</span>
             </button>
           </div>
-          <Input label={tx('Mobile number')} type="tel" autoComplete="tel" required value={mobile} onChange={(event)=>{setMobile(event.target.value);setOtp('');setExistingAccountMobile('');if(error)setError('');}} placeholder="+91 98765 43210"/>
+          <CountryPhoneInput label={tx('Mobile number')} country={country} localNumber={localPhone} required error={phoneError} disabled={busy} onCountryChange={(next)=>{setCountry(next);setOtp('');setExistingAccountMobile('');if(phoneError)setPhoneError('');if(error)setError('');}} onLocalNumberChange={(local,e164)=>{setLocalPhone(local);setMobile(e164);setOtp('');setExistingAccountMobile('');if(phoneError)setPhoneError('');if(error)setError('');}}/>
           {existingAccountMobile&&<div className="duplicate-account-alert" role="alert">
             <div>
               <strong>{tx('Account Already Exists')}</strong>
@@ -3470,7 +3689,10 @@ function Register({onLogin}:{onLogin:(user:User)=>void}) {
           <div className="selected-role-summary" role="status">
             <span>{tx('Account type')}: <b>{role==='worker'?tx('Professional'):tx('Customer')}</b> · {mobile} ({tx('Verified')})</span>
           </div>
-          <Input label={role==='worker'?tx('Full legal name'):tx('Full name')} autoComplete="name" required minLength={2} value={name} onChange={(event)=>setName(event.target.value)} placeholder={tx('Your full legal name')}/>
+          <div>
+            <Input label={role==='worker'?tx('Full legal name'):tx('Full name')} autoComplete="name" required minLength={2} maxLength={160} value={name} aria-invalid={Boolean(nameError)} onChange={(event)=>{setName(event.target.value);if(nameError)setNameError('');}} placeholder={tx('Your full legal name')}/>
+            {nameError&&<p className="form-error field-inline-error" role="alert">{nameError}</p>}
+          </div>
           <div className="email-unique-field">
             <Input label={tx('Email address (optional)')} type="email" autoComplete="email" spellCheck={false} value={email} onChange={(event)=>{setEmail(event.target.value);if(emailError)setEmailError('');}} onBlur={()=>{if(email.trim())void validateEmailUnique(email);}} placeholder="you@example.com"/>
             {emailError&&<p className="form-error field-inline-error" role="alert">{emailError}</p>}

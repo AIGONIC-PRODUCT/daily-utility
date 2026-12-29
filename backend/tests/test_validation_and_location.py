@@ -1,0 +1,77 @@
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from app.main import app
+from app.schemas import OtpSendRequest, UserLocationUpdate, WorkerLeaveCreate
+
+
+class ValidationAndLocationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client = TestClient(app)
+
+    def test_e164_phone_validation(self):
+        self.assertEqual(OtpSendRequest(mobile="+91 98765-43210", purpose="login").mobile, "+919876543210")
+        self.assertEqual(OtpSendRequest(mobile="+14155550199", purpose="register").mobile, "+14155550199")
+        for bad in ("9876543210", "+911234567890", "+91999", "+0123456789", "+91abcdef1234"):
+            with self.assertRaises(ValidationError, msg=bad):
+                OtpSendRequest(mobile=bad, purpose="login")
+
+    def test_location_and_leave_date_validation(self):
+        loc = UserLocationUpdate(latitude=11.0168, longitude=76.9558, address="  RS Puram, Coimbatore  ")
+        self.assertEqual(loc.address, "RS Puram, Coimbatore")
+        with self.assertRaises(ValidationError):
+            UserLocationUpdate(latitude=11.0, longitude=None, address="Coimbatore")
+        with self.assertRaises(ValidationError):
+            UserLocationUpdate(latitude=95.0, longitude=76.0, address="Invalid")
+        now = datetime.now(timezone.utc)
+        with self.assertRaises(ValidationError):
+            WorkerLeaveCreate(start_date=now + timedelta(days=2), end_date=now)
+
+    def test_persistent_user_location_lifecycle(self):
+        # Register or login via OTP using a unique customer number
+        mobile = "+919876500123"
+        self.client.post("/api/auth/otp/send", json={"mobile": mobile, "purpose": "register"})
+        # Use existing seeded customer test login via password or OTP dev check
+        cfg = self.client.get("/api/auth/config").json()
+        if not cfg.get("test_logins_enabled"):
+            self.skipTest("Test accounts disabled")
+        res = self.client.post("/api/auth/login/password", json={
+            "email_or_id": "customer.test@workerconnect.local",
+            "password": "CustomerTest123!",
+            "role": "customer",
+        })
+        if res.status_code != 200:
+            self.skipTest(f"Seeded login unavailable: {res.status_code}")
+        token = res.json()["access_token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        saved = self.client.put(
+            "/api/profile/location",
+            headers=headers,
+            json={"latitude": 11.0168445, "longitude": 76.9558321, "address": "RS Puram, Coimbatore"},
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        body = saved.json()
+        self.assertEqual(body["address"], "RS Puram, Coimbatore")
+        self.assertAlmostEqual(body["latitude"], 11.0168445, places=5)
+        self.assertIsNotNone(body["updated_at"])
+
+        me = self.client.get("/api/auth/me", headers=headers)
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.json()["saved_location"]["address"], "RS Puram, Coimbatore")
+
+        fetched = self.client.get("/api/profile/location", headers=headers)
+        self.assertEqual(fetched.status_code, 200)
+        self.assertEqual(fetched.json()["address"], "RS Puram, Coimbatore")
+
+        deleted = self.client.delete("/api/profile/location", headers=headers)
+        self.assertEqual(deleted.status_code, 204)
+        self.assertIsNone(self.client.get("/api/profile/location", headers=headers).json())
+
+
+if __name__ == "__main__":
+    unittest.main()

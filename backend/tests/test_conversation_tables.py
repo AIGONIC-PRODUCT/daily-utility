@@ -127,13 +127,22 @@ class ConversationTablesAndGatewayTests(unittest.TestCase):
 
     def test_agent_gateway_sessions_messages_and_metrics_routes(self):
         headers = {"Authorization": f"Bearer {self.token}"}
-        mocked = AsyncMock(
-            side_effect=[
-                {"sessions": [{"thread_id": "thr-1", "total_tokens": 345}]},
-                {"session": {"thread_id": "thr-1"}, "messages": [{"seq": 1, "content": "hi"}]},
-                {"executions": 1, "task_success_rate": 1.0},
-            ]
+        sess = ConversationSession(
+            scoped_thread_id=f"{self.customer.id}:thr-1",
+            user_id=self.customer.id,
+            thread_id="thr-1",
+            mode="text",
+            language="en",
+            status="active",
+            message_count=1,
+            total_tokens=345,
         )
+        self.db.add(sess)
+        self.db.flush()
+        self.db.add(ConversationMessage(session_id=sess.id, seq=1, role="user", content="hi", token_estimate=1))
+        self.db.commit()
+
+        mocked = AsyncMock(return_value={"executions": 1, "task_success_rate": 1.0})
         with patch("app.endpoint.v1.agent.router._proxy_bow_http", mocked):
             r_sessions = self.client.get("/api/agent/sessions?limit=10", headers=headers)
             r_msgs = self.client.get("/api/agent/sessions/thr-1/messages", headers=headers)

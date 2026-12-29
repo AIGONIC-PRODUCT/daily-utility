@@ -5,7 +5,18 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from app.core.config import settings
 
 
-connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
+if not settings.database_url:
+    raise RuntimeError(
+        "Database configuration is missing (source=missing). "
+        "Create a root .env file from .env.example (Copy-Item .env.example .env) "
+        "and set POSTGRES_PASSWORD (or DOCKER_DATABASE_URL / DATABASE_URL)."
+    )
+
+connect_args = (
+    {"check_same_thread": False}
+    if settings.database_url.startswith("sqlite")
+    else {"connect_timeout": 10}
+)
 engine = create_engine(
     settings.database_url,
     connect_args=connect_args,
@@ -28,6 +39,12 @@ def migrate_existing_schema(bind=None) -> None:
 
 def _migrate_on_connection(connection) -> None:
     additions = {
+        "users": {
+            "location_latitude": "NUMERIC(10, 7)",
+            "location_longitude": "NUMERIC(10, 7)",
+            "location_address": "TEXT",
+            "location_updated_at": "TIMESTAMPTZ",
+        },
         "worker_profiles": {
             "is_available": "BOOLEAN NOT NULL DEFAULT FALSE",
             "service_radius_km": "INTEGER NOT NULL DEFAULT 15",
@@ -88,25 +105,12 @@ def _migrate_on_connection(connection) -> None:
         "booking_messages": {
             "read_at": "TIMESTAMPTZ",
         },
+        "conversation_session": {
+            "booking_id": "VARCHAR(36)",
+        },
     }
-    obsolete_tables = (
-        "wallets",
-        "wallet_transactions",
-        "customer_wallets",
-        "worker_wallets",
-        "rewards",
-        "reward_points",
-        "loyalty_points",
-        "referral_rewards",
-        "care_plans",
-        "home_care_subscriptions",
-        "maintenance_subscriptions",
-        "maintenance_reminders",
-    )
+    # Legacy/obsolete tables are intentionally preserved; never auto-drop tables on startup.
     inspector = inspect(connection)
-    for obsolete in obsolete_tables:
-        if inspector.has_table(obsolete):
-            connection.execute(text(f'DROP TABLE IF EXISTS "{obsolete}" CASCADE'))
     for table_name, columns in additions.items():
         if not inspector.has_table(table_name):
             continue

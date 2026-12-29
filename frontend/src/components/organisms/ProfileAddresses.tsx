@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { MapPin } from 'lucide-react';
 import { toast } from 'sonner';
-import { api, getCurrentCoordinates } from '../../services/api';
+import { api, getCurrentCoordinates, reverseGeocodeAddress } from '../../services/api';
+import { savedAddressSchema, zodFieldErrors } from '../../features/validation/schemas';
 import { Button, Input, Surface } from '../ui/primitives';
 
 export interface SavedAddress {
@@ -29,6 +30,7 @@ export function ProfileAddresses() {
   const [saving, setSaving] = useState(false);
   const [locating, setLocating] = useState(false);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   const refresh = async () => {
     setAddresses(await api<SavedAddress[]>('/addresses'));
@@ -43,19 +45,23 @@ export function ProfileAddresses() {
     setDraft(emptyDraft);
     setEditingId(null);
     setError('');
+    setFieldErrors({});
   };
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
+    if (saving) return;
+    const parsed = savedAddressSchema.safeParse(draft);
+    if (!parsed.success) {
+      setFieldErrors(zodFieldErrors(parsed.error));
+      setError('Please fix the highlighted address fields.');
+      return;
+    }
+    setFieldErrors({});
     setSaving(true);
     setError('');
     const latitude = draft.latitude.trim() ? Number(draft.latitude) : null;
     const longitude = draft.longitude.trim() ? Number(draft.longitude) : null;
-    if ((latitude === null) !== (longitude === null)) {
-      setError('Enter both GPS coordinates or leave both empty.');
-      setSaving(false);
-      return;
-    }
     try {
       await api(editingId ? `/addresses/${encodeURIComponent(editingId)}` : '/addresses', {
         method: editingId ? 'PATCH' : 'POST',
@@ -86,7 +92,13 @@ export function ProfileAddresses() {
         latitude: coords.latitude.toFixed(7),
         longitude: coords.longitude.toFixed(7),
       }));
-      toast.success('GPS pin added. Enter or confirm the street address before saving.');
+      try {
+        const readable = await reverseGeocodeAddress(coords.latitude, coords.longitude);
+        setDraft((current) => ({ ...current, address: readable }));
+        toast.success('Current location and street address captured. Review and save.');
+      } catch {
+        toast.success('GPS pin added. Enter or confirm the street address before saving.');
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not get your location.');
     } finally {
@@ -137,13 +149,25 @@ export function ProfileAddresses() {
       </Surface>)}
     </div>}
     <Surface className="profile-address-form-surface">
-      <form className="profile-address-form" onSubmit={save}>
+      <form className="profile-address-form" noValidate onSubmit={save}>
         <h3>{editingId ? 'Edit saved address' : 'Add a service address'}</h3>
         <div className="profile-edit-grid">
-          <Input label="Address label" required maxLength={80} value={draft.label} onChange={(event) => setDraft({ ...draft, label: event.target.value })} placeholder="Home, work, family…" />
-          <Input label="Street address and area" required minLength={4} maxLength={1000} value={draft.address} onChange={(event) => setDraft({ ...draft, address: event.target.value })} placeholder="House number, street, area, city" />
-          <Input label="Latitude (optional)" type="number" min="-90" max="90" step="any" value={draft.latitude} onChange={(event) => setDraft({ ...draft, latitude: event.target.value })} />
-          <Input label="Longitude (optional)" type="number" min="-180" max="180" step="any" value={draft.longitude} onChange={(event) => setDraft({ ...draft, longitude: event.target.value })} />
+          <div>
+            <Input label="Address label" required maxLength={80} value={draft.label} aria-invalid={Boolean(fieldErrors.label)} onChange={(event) => { setDraft({ ...draft, label: event.target.value }); if (fieldErrors.label) setFieldErrors((f) => ({ ...f, label: '' })); }} placeholder="Home, work, family…" />
+            {fieldErrors.label && <p role="alert" className="form-error field-inline-error">{fieldErrors.label}</p>}
+          </div>
+          <div>
+            <Input label="Street address and area" required minLength={4} maxLength={1000} value={draft.address} aria-invalid={Boolean(fieldErrors.address)} onChange={(event) => { setDraft({ ...draft, address: event.target.value }); if (fieldErrors.address) setFieldErrors((f) => ({ ...f, address: '' })); }} placeholder="House number, street, area, city" />
+            {fieldErrors.address && <p role="alert" className="form-error field-inline-error">{fieldErrors.address}</p>}
+          </div>
+          <div>
+            <Input label="Latitude (optional)" type="number" min="-90" max="90" step="any" value={draft.latitude} aria-invalid={Boolean(fieldErrors.latitude)} onChange={(event) => { setDraft({ ...draft, latitude: event.target.value }); if (fieldErrors.latitude) setFieldErrors((f) => ({ ...f, latitude: '' })); }} />
+            {fieldErrors.latitude && <p role="alert" className="form-error field-inline-error">{fieldErrors.latitude}</p>}
+          </div>
+          <div>
+            <Input label="Longitude (optional)" type="number" min="-180" max="180" step="any" value={draft.longitude} aria-invalid={Boolean(fieldErrors.longitude)} onChange={(event) => { setDraft({ ...draft, longitude: event.target.value }); if (fieldErrors.longitude) setFieldErrors((f) => ({ ...f, longitude: '' })); }} />
+            {fieldErrors.longitude && <p role="alert" className="form-error field-inline-error">{fieldErrors.longitude}</p>}
+          </div>
         </div>
         <div className="profile-edit-actions">
           <Button kind="secondary" type="button" disabled={locating || saving} onClick={useCurrentLocation}>{locating ? 'Getting GPS location…' : 'Use current GPS location'}</Button>

@@ -21,7 +21,7 @@ mcp/
 ## Prerequisites
 
 - **Python 3.12+** and **[`uv`](https://docs.astral.sh/uv/)**
-- **PostgreSQL 16+** running locally with the `Aigonic` database initialized by Backend migrations
+- **PostgreSQL 16+** running locally with the `wrkconnect` database initialized by Backend migrations
 - **Backend API** (`../backend`) running on `http://127.0.0.1:8000`
 
 ## Setup Guide
@@ -50,7 +50,7 @@ cp .env.example .env
 Required environment variables:
 - **HTTP Transport**: `MCP_HOST=0.0.0.0`, `MCP_PORT=8001`, `MCP_PATH=/mcp`
 - **Backend Proxy**: `BACKEND_URL=http://127.0.0.1:8000`
-- **Database**: `DATABASE_URL=postgresql://postgres@localhost:5432/Aigonic`
+- **Database**: `DATABASE_URL=postgresql://postgres@localhost:5432/wrkconnect`
 - **Shared Auth Secrets** *(must match `backend/.env` and `bow/.env`)*: `JWT_SECRET` (recommended >= 32 bytes), `JWT_ISSUER=aigonic-backend`, `MCP_JWT_AUDIENCE=aigonic-mcp`, `API_JWT_AUDIENCE=aigonic-api`, `SERVICE_AUTH_SECRET`
 - **Observability**: `LOGFIRE_TOKEN`, `MCP_LOGFIRE_SERVICE_NAME=Aigonic-mcp`, `LOGFIRE_SERVICE_VERSION=1.0.0`
 

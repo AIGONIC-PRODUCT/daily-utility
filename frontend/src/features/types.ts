@@ -1,5 +1,12 @@
 export type AccountRole = 'customer' | 'worker' | 'agency';
 
+export interface SavedLocation {
+  latitude: number | null;
+  longitude: number | null;
+  address: string;
+  updated_at?: string | null;
+}
+
 export interface User {
   id: string;
   name: string;
@@ -7,6 +14,7 @@ export interface User {
   mobile?: string;
   role: AccountRole;
   location?: string;
+  saved_location?: SavedLocation | null;
   worker_profile?: {
     category?: string;
     categories?: string[];

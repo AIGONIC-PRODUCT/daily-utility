@@ -2,16 +2,25 @@ services:
   api:
     build:
       context: ./backend
-    restart: unless-stopped
+    restart: "on-failure:3"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    env_file:
+      - path: ./backend/.env
+        required: false
+      - path: ./.env
+        required: false
     environment:
+      RUNNING_IN_DOCKER: "1"
       APP_ENV: ${APP_ENV:-development}
       APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Kolkata}
-      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://postgres:${POSTGRES_PASSWORD:-YOUR_POSTGRES_PASSWORD}@${POSTGRES_HOST:-host.docker.internal}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-wrkconnect}}
       JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-this-before-deployment}
+      SERVICE_AUTH_SECRET: ${SERVICE_AUTH_SECRET:-}
+      BOW_URL: ${BOW_URL:-http://bow:8002}
       JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
       OTP_DEV_MODE: ${OTP_DEV_MODE:-true}
+      TEST_OTP: ${TEST_OTP:-}
+      TEST_OTP_NUMBERS: ${TEST_OTP_NUMBERS:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@workerconnect.local}
       ADMIN_MOBILE: ${ADMIN_MOBILE:-+919999999999}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-ChangeMe123!}
@@ -24,7 +33,7 @@ services:
       TEST_WORKER_EMAIL: ${TEST_WORKER_EMAIL:-worker.test@workerconnect.local}
       TEST_WORKER_MOBILE: ${TEST_WORKER_MOBILE:-+919999999992}
       TEST_WORKER_PASSWORD: ${TEST_WORKER_PASSWORD:-WorkerTest123!}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8080,http://127.0.0.1:8080}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8080,http://127.0.0.1:8080,http://localhost:8081,http://127.0.0.1:8081}
       UPLOAD_DIR: /app/uploads
       TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
       TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
@@ -38,8 +47,11 @@ services:
       AI_MODEL: ${AI_MODEL:-}
       AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-45}
       AI_TEMPERATURE: ${AI_TEMPERATURE:-0.2}
+    networks:
+      - default
+      - db_net
     ports:
-      - "${API_PORT:-8001}:8000"
+      - "${API_PORT:-8002}:8000"
     volumes:
       - worker_connect_uploads:/app/uploads
     healthcheck:
@@ -49,6 +61,82 @@ services:
       retries: 5
       start_period: 15s
 
+  mcp:
+    build:
+      context: ./mcp
+    restart: "on-failure:3"
+    env_file:
+      - path: ./mcp/.env
+        required: false
+      - path: ./.env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8001"
+      MCP_PATH: "/mcp"
+      BACKEND_URL: http://api:8000
+      JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-this-before-deployment}
+      SERVICE_AUTH_SECRET: ${SERVICE_AUTH_SECRET:-}
+      JWT_ISSUER: ${JWT_ISSUER:-aigonic-backend}
+      API_JWT_AUDIENCE: ${API_JWT_AUDIENCE:-aigonic-api}
+      MCP_JWT_AUDIENCE: ${MCP_JWT_AUDIENCE:-aigonic-mcp}
+      LOGFIRE_TOKEN: ${LOGFIRE_TOKEN:-}
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - default
+      - db_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health?shallow=true', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  bow:
+    build:
+      context: ./bow
+    restart: "on-failure:3"
+    env_file:
+      - path: ./bow/.env
+        required: false
+      - path: ./.env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      HOST: "0.0.0.0"
+      PORT: "8002"
+      BACKEND_URL: http://api:8000
+      MCP_SERVER_URL: http://mcp:8001/mcp
+      JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-this-before-deployment}
+      SERVICE_AUTH_SECRET: ${SERVICE_AUTH_SECRET:-}
+      JWT_ISSUER: ${JWT_ISSUER:-aigonic-backend}
+      JWT_AUDIENCE: ${API_JWT_AUDIENCE:-aigonic-api}
+      MCP_JWT_AUDIENCE: ${MCP_JWT_AUDIENCE:-aigonic-mcp}
+      BOW_JWT_AUDIENCE: ${BOW_JWT_AUDIENCE:-aigonic-bow}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      LOGFIRE_TOKEN: ${LOGFIRE_TOKEN:-}
+      LANGCHAIN_TRACING_V2: ${LANGCHAIN_TRACING_V2:-false}
+      LANGCHAIN_API_KEY: ${LANGCHAIN_API_KEY:-}
+      LANGCHAIN_PROJECT: ${LANGCHAIN_PROJECT:-bow}
+    depends_on:
+      api:
+        condition: service_healthy
+      mcp:
+        condition: service_healthy
+    networks:
+      - default
+      - db_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health?shallow=true', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
   web:
     build:
       context: .
@@ -57,10 +145,18 @@ services:
         VITE_API_URL: ${VITE_API_URL:-/api}
     restart: unless-stopped
     ports:
-      - "${WEB_PORT:-8080}:80"
+      - "${WEB_PORT:-8081}:80"
     depends_on:
       api:
         condition: service_healthy
+    networks:
+      - default
+
+networks:
+  default:
+  db_net:
+    external: true
+    name: ${POSTGRES_DOCKER_NETWORK:-daily_utility_web_default}
 
 volumes:
   worker_connect_uploads:

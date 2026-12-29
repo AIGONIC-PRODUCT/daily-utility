@@ -23,6 +23,7 @@ app.include_router(api_v1_router)
 
 
 _DEFAULT_DEV_JWT_SECRET = "change-this-development-secret-before-deployment"
+_PLACEHOLDER_SERVICE_AUTH_SECRET = "replace-with-shared-service-secret"
 
 
 def validate_production_security() -> None:
@@ -34,9 +35,26 @@ def validate_production_security() -> None:
         raise RuntimeError("Production startup blocked: configure a strong JWT_SECRET (>= 32 bytes).")
 
 
+def validate_service_auth_config() -> None:
+    """Refuse to start when SERVICE_AUTH_SECRET is missing (never logs its value)."""
+    secret = (settings.service_auth_secret or "").strip()
+    if not secret:
+        raise RuntimeError(
+            "Startup blocked: SERVICE_AUTH_SECRET is missing. "
+            "Set SERVICE_AUTH_SECRET in the root .env file and ensure Docker Compose forwards it."
+        )
+    if settings.app_env.lower() == "production" and (
+        secret == _PLACEHOLDER_SERVICE_AUTH_SECRET or len(secret.encode("utf-8")) < 32
+    ):
+        raise RuntimeError(
+            "Production startup blocked: configure a strong SERVICE_AUTH_SECRET (>= 32 bytes)."
+        )
+
+
 @app.on_event("startup")
 def startup() -> None:
     validate_production_security()
+    validate_service_auth_config()
     Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
     Base.metadata.create_all(bind=engine)
     migrate_existing_schema()

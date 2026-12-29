@@ -33,7 +33,7 @@ Copy-Item .env.example .env
 docker compose up --build -d db api
 ```
 
-Check API health at `http://localhost:8001/api/health` and OpenAPI docs at `http://localhost:8001/docs`.
+Check API health at `http://localhost:8002/api/health` and OpenAPI docs at `http://localhost:8002/docs`.
 
 ### 2. Run the Web Frontend
 
@@ -42,7 +42,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. Set `VITE_API_URL=http://localhost:8001/api` in root `.env` if needed.
+Open `http://localhost:5173`. Set `VITE_API_URL=http://localhost:8002/api` in root `.env` if needed.
 
 ### 3. Run the Backend Directly (Optional, outside Docker)
 
@@ -63,7 +63,7 @@ Copy-Item .env.example .env
 docker compose up --build -d
 ```
 
-- Web app is served on `http://localhost:8080` (configurable via `WEB_PORT`), proxying `/api/*` and WebSocket connections directly to the FastAPI container.
+- Web app is served on `http://localhost:8081` (configurable via `WEB_PORT`), proxying `/api/*` and WebSocket connections directly to the FastAPI container (`http://api:8000`).
 - **HTTPS**: Terminate TLS in front of port `8080` using a reverse proxy (Caddy, Nginx with Certbot/Let's Encrypt, or a cloud load balancer) forwarding `X-Forwarded-Proto: https` and WebSocket `Upgrade` headers. Ensure `CORS_ORIGINS` includes your HTTPS domain.
 
 ## Database Migrations & Backup Instructions

@@ -22,6 +22,10 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(String(255))
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    location_latitude: Mapped[float | None] = mapped_column(Numeric(10, 7))
+    location_longitude: Mapped[float | None] = mapped_column(Numeric(10, 7))
+    location_address: Mapped[str | None] = mapped_column(Text)
+    location_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False)
 
@@ -523,6 +527,7 @@ class ConversationSession(Base):
     scoped_thread_id: Mapped[str] = mapped_column(String(180), unique=True, index=True, nullable=False)
     user_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
     thread_id: Mapped[str] = mapped_column(String(120), index=True, nullable=False)
+    booking_id: Mapped[str | None] = mapped_column(ForeignKey("bookings.id", ondelete="SET NULL"), index=True)
     organization_id: Mapped[str | None] = mapped_column(String(64), index=True)
     mode: Mapped[str] = mapped_column(String(16), default="text", nullable=False)
     language: Mapped[str] = mapped_column(String(8), default="en", nullable=False)

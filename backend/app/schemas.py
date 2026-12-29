@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.core.phone import E164_RE, INDIA_E164_RE as INDIA_MOBILE_RE, normalize_mobile_number
+
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -14,6 +16,10 @@ def _normalize_email(value: str) -> str:
     if not EMAIL_RE.match(cleaned):
         raise ValueError("Enter a valid email address")
     return cleaned
+
+
+def _normalize_e164(value: str) -> str:
+    return normalize_mobile_number(value)
 
 
 class ORMModel(BaseModel):
@@ -27,10 +33,7 @@ class OtpSendRequest(BaseModel):
     @field_validator("mobile")
     @classmethod
     def normalize_mobile(cls, value: str) -> str:
-        value = value.replace(" ", "").replace("-", "")
-        if not value.startswith("+") or not value[1:].isdigit():
-            raise ValueError("Use an international mobile number such as +919876543210")
-        return value
+        return _normalize_e164(value)
 
 
 class EmailCheckRequest(BaseModel):
@@ -236,10 +239,40 @@ class WorkerProfileLocationUpdate(BaseModel):
     longitude: float = Field(ge=-180, le=180)
 
 
+class UserLocationUpdate(BaseModel):
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    address: str = Field(min_length=2, max_length=1000)
+
+    @field_validator("address")
+    @classmethod
+    def trim_address(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Enter a valid location address")
+        return cleaned
+
+    @field_validator("longitude")
+    @classmethod
+    def require_coordinate_pair(cls, value: float | None, info):
+        latitude = info.data.get("latitude")
+        if (latitude is None) != (value is None):
+            raise ValueError("Provide both latitude and longitude, or neither")
+        return value
+
+
 class WorkerLeaveCreate(BaseModel):
     start_date: datetime
     end_date: datetime
     reason: str = Field(default="", max_length=400)
+
+    @field_validator("end_date")
+    @classmethod
+    def validate_date_order(cls, value: datetime, info):
+        start_date = info.data.get("start_date")
+        if start_date is not None and value < start_date:
+            raise ValueError("End date must be on or after the start date")
+        return value
 
 
 class WorkerBankAccountCreate(BaseModel):
@@ -290,9 +323,16 @@ class ComplaintUpdate(BaseModel):
 class AgentChatGatewayRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     thread_id: str | None = Field(default=None, max_length=120)
+    booking_id: str | None = Field(default=None, max_length=36)
     mode: Literal["text", "voice"] = "text"
     location: str | None = Field(default=None, max_length=240)
     language: Literal["en", "ta", "hi"] = "en"
+
+
+class ConversationMessageCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=4000)
+    role: Literal["user", "assistant"] = "user"
+    booking_id: str | None = Field(default=None, max_length=36)
 
 
 class AgentConfirmGatewayRequest(BaseModel):

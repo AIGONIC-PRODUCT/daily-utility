@@ -1,8 +1,9 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL
 
 
 MCP_DIR = Path(__file__).resolve().parents[1]
@@ -22,6 +23,11 @@ class Settings(BaseSettings):
 
     # Database (read-only catalog queries; Backend owns schema & migrations)
     database_url: str = ""
+    postgres_db: str = ""
+    postgres_user: str = "worker_connect"
+    postgres_password: str = ""
+    postgres_host: str = ""
+    postgres_port: int = 5432
 
     # Auth / JWT validation & service-to-service credentials
     jwt_secret: str = ""
@@ -65,6 +71,21 @@ class Settings(BaseSettings):
         if raw.lower().endswith("/api"):
             raw = raw[:-4].rstrip("/")
         return raw
+
+    @model_validator(mode="after")
+    def build_database_url_from_parts(self) -> "Settings":
+        if (self.database_url or "").strip():
+            return self
+        if self.postgres_password or self.postgres_host or self.postgres_db:
+            self.database_url = URL.create(
+                drivername="postgresql+psycopg",
+                username=self.postgres_user or "worker_connect",
+                password=self.postgres_password or None,
+                host=self.postgres_host or "daily_utility_web-db-1",
+                port=self.postgres_port or 5432,
+                database=self.postgres_db or "wrkconnect",
+            ).render_as_string(hide_password=False)
+        return self
 
     @property
     def sqlalchemy_database_url(self) -> str:

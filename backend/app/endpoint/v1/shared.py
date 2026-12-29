@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
+import hmac
 import math
 from pathlib import Path
 from secrets import randbelow, token_hex
@@ -13,7 +14,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from app.core.config import settings
-from app.core.dependencies import AUTH_COOKIE_NAME, get_current_user, get_db, get_optional_user, require_roles
+from app.core.dependencies import AUTH_COOKIE_NAME, get_current_user, get_db, require_roles
 from app.core.security import create_access_token, hash_password, new_otp, otp_hash, verify_otp_hash, verify_password, decode_access_token
 from app.db.session import Base, SessionLocal, engine
 from app.models import (
@@ -141,6 +142,16 @@ def _users_data(users: list[User], db: Session) -> list[dict]:
         data = {
             "id": user.id, "name": user.name, "email": user.email, "mobile": user.mobile,
             "role": user.role, "organization_id": user.organization_id, "is_verified": user.is_verified, "created_at": user.created_at,
+            "saved_location": (
+                {
+                    "latitude": float(user.location_latitude) if user.location_latitude is not None else None,
+                    "longitude": float(user.location_longitude) if user.location_longitude is not None else None,
+                    "address": user.location_address or "",
+                    "updated_at": user.location_updated_at.isoformat() if user.location_updated_at else None,
+                }
+                if (user.location_latitude is not None or user.location_longitude is not None or user.location_address)
+                else None
+            ),
         }
         profile = profiles.get(user.id)
         if profile:
@@ -803,6 +814,12 @@ def _seed(db: Session) -> None:
 
 
 def _check_otp(db: Session, mobile: str, purpose: str, code: str, require_verified: bool = False) -> OtpCode:
+    from app.core.phone import normalize_mobile_number
+
+    try:
+        mobile = normalize_mobile_number(mobile)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     row = db.scalar(select(OtpCode).where(OtpCode.mobile == mobile, OtpCode.purpose == purpose, OtpCode.consumed.is_(False)).order_by(OtpCode.created_at.desc()).limit(1))
     if not row:
         raise HTTPException(status_code=400, detail="Request a verification code first")
@@ -814,7 +831,13 @@ def _check_otp(db: Session, mobile: str, purpose: str, code: str, require_verifi
         raise HTTPException(status_code=400, detail="Verification code has expired")
     if require_verified and not row.verified:
         raise HTTPException(status_code=400, detail="Verify your mobile number before registering")
-    if not verify_otp_hash(mobile, purpose, code, row.code_hash):
+    expected_test_otp = settings.active_test_otp
+    is_test_otp_match = (
+        expected_test_otp is not None
+        and settings.is_test_otp_mobile(mobile)
+        and hmac.compare_digest(code.strip(), expected_test_otp)
+    )
+    if not is_test_otp_match and not verify_otp_hash(mobile, purpose, code, row.code_hash):
         row.attempts += 1
         db.commit()
         raise HTTPException(status_code=400, detail="Incorrect verification code")

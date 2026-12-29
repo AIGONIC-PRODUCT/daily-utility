@@ -9,7 +9,6 @@ from app.core.security import decode_access_token
 AUTH_COOKIE_NAME = "daily_utility_token"
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
-optional_oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
 
 def _extract_token(bearer_token: str | None, request: Request | None) -> str:
@@ -37,14 +36,6 @@ def get_auth_token(
     return resolved_token
 
 
-def get_optional_auth_token(
-    request: Request,
-    token: str | None = Depends(optional_oauth2_scheme),
-) -> str | None:
-    resolved_token = _extract_token(token, request)
-    return resolved_token or None
-
-
 def get_current_user(
     request: Request,
     token: str | None = Depends(oauth2_scheme),
@@ -62,25 +53,6 @@ def get_current_user(
     user = db.get(User, payload["sub"])
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account is unavailable")
-    return user
-
-
-def get_optional_user(
-    request: Request,
-    token: str | None = Depends(optional_oauth2_scheme),
-    x_service_token: str | None = Header(default=None, alias="X-Service-Token"),
-    db: Session = Depends(get_db),
-) -> User | None:
-    resolved_token = _extract_token(token, request)
-    if not resolved_token:
-        return None
-    try:
-        payload = decode_access_token(resolved_token, service_token=x_service_token)
-    except HTTPException:
-        return None
-    user = db.get(User, payload["sub"])
-    if not user or not user.is_active:
-        return None
     return user
 
 

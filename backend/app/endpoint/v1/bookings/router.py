@@ -754,6 +754,9 @@ def update_booking_status(booking_id: str, payload: StatusRequest, background_ta
             "booking",
             booking.id,
         )
+    if payload.status in {"completed", "closed"}:
+        from app.services.conversation_memory import archive_booking_conversations
+        archive_booking_conversations(db, booking.id)
     db.commit()
     db.refresh(booking)
     background_tasks.add_task(booking_sockets.publish, booking.id, {"type": "booking_update"})
@@ -790,6 +793,8 @@ def verify_booking_otp(
             "booking",
             booking.id,
         )
+        from app.services.conversation_memory import archive_booking_conversations
+        archive_booking_conversations(db, booking.id)
         try:
             db.commit()
             db.refresh(booking)

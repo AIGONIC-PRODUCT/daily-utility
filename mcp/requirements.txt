@@ -1,7 +1,9 @@
 fastapi
 uvicorn[standard]
 fastmcp
-logfire[fastapi,sqlalchemy,httpx]
+httpx>=0.29.0
+pyjwt
+logfire[fastapi,sqlalchemy,httpx,starlette]
 sqlalchemy>=2.0,<2.1
 psycopg[binary,pool]
 pydantic-settings
