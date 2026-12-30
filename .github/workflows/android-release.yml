@@ -294,10 +294,19 @@ jobs:
           AAB_CERT_LOG="/tmp/aab-cert.log"
 
           # 1. Read expected upload certificate SHA-256 fingerprint from the existing keystore (no password on CLI).
-          keytool -list -v -keystore "$KEYSTORE_FILE" -alias "$ANDROID_KEY_ALIAS" -storepass:env ANDROID_KEYSTORE_PASSWORD > "$KEYTOOL_LOG" 2>&1
-          EXPECTED_CERT_SHA256="$(grep -m 1 -E '^\s*SHA256:' "$KEYTOOL_LOG" | sed -E 's/.*SHA256:\s*//' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          set +e
+          keytool -J-Duser.language=en -list -v -keystore "$KEYSTORE_FILE" -alias "$ANDROID_KEY_ALIAS" -storepass:env ANDROID_KEYSTORE_PASSWORD > "$KEYTOOL_LOG" 2>&1
+          KT_EXIT=$?
+          set -e
+          if [ "$KT_EXIT" -ne 0 ]; then
+            KT_SUMMARY="$(head -n 3 "$KEYTOOL_LOG" | tr '\n' ' ' | cut -c1-300)"
+            echo "::error::keytool failed to inspect release keystore (exit=${KT_EXIT}): ${KT_SUMMARY}"
+            exit 1
+          fi
+          EXPECTED_CERT_SHA256="$(awk '/SHA-?256:/ {gsub(/.*SHA-?256:[[:space:]]*/, ""); gsub(/:/, ""); print tolower($1); exit}' "$KEYTOOL_LOG")"
           if ! grep -Eq '^[0-9a-f]{64}$' <<< "$EXPECTED_CERT_SHA256"; then
-            echo "::error::Could not extract valid SHA-256 fingerprint from release keystore."
+            KT_HEAD="$(grep -i 'fingerprint\|SHA\|Owner\|Alias' "$KEYTOOL_LOG" | head -n 5 | tr '\n' ' ' | cut -c1-300 || true)"
+            echo "::error::Could not extract valid SHA-256 fingerprint from release keystore: ${KT_HEAD}"
             exit 1
           fi
           if grep -qi "CN=Android Debug" "$KEYTOOL_LOG"; then
@@ -308,8 +317,9 @@ jobs:
           # 2. Verify APK signature via apksigner (output captured to file to prevent SIGPIPE).
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
           if ! "$APKSIGNER" verify --verbose --print-certs "$APK_OUT" > "$APKSIGNER_LOG" 2>&1; then
-            echo "::error::apksigner verification failed for $(basename "$APK_OUT")."
-            tail -n 30 "$APKSIGNER_LOG"
+            AS_SUMMARY="$(tail -n 5 "$APKSIGNER_LOG" | tr '\n' ' ' | cut -c1-300)"
+            echo "::error::apksigner verification failed for $(basename "$APK_OUT"): ${AS_SUMMARY}"
+            cat "$APKSIGNER_LOG"
             exit 1
           fi
           cat "$APKSIGNER_LOG"
@@ -317,7 +327,7 @@ jobs:
             echo "::error::Release APK is signed with a debug certificate! Aborting."
             exit 1
           fi
-          APK_CERT_SHA256="$(grep -m 1 -E 'Signer #1 certificate SHA-256 digest:' "$APKSIGNER_LOG" | sed -E 's/.*:\s*//' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          APK_CERT_SHA256="$(awk '/Signer #1 certificate SHA-256 digest:/ {gsub(/.*:[[:space:]]*/, ""); print tolower($1); exit}' "$APKSIGNER_LOG")"
           if ! grep -Eq '^[0-9a-f]{64}$' <<< "$APK_CERT_SHA256"; then
             echo "::error::Could not extract SHA-256 signing certificate fingerprint from APK."
             exit 1
@@ -325,8 +335,12 @@ jobs:
 
           # 3. Verify APK package ID, versionCode, and versionName via aapt2 (file-based).
           AAPT2="$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)"
-          "$AAPT2" dump badging "$APK_OUT" > "$AAPT2_LOG" 2>&1
-          PKG_LINE="$(grep -m 1 '^package:' "$AAPT2_LOG")"
+          if ! "$AAPT2" dump badging "$APK_OUT" > "$AAPT2_LOG" 2>&1; then
+            echo "::error::aapt2 dump badging failed for $(basename "$APK_OUT")."
+            tail -n 10 "$AAPT2_LOG"
+            exit 1
+          fi
+          PKG_LINE="$(awk '/^package:/ {print; exit}' "$AAPT2_LOG")"
           echo "$PKG_LINE"
           if ! grep -q "name='${APP_ID}'" <<< "$PKG_LINE"; then
             echo "::error::APK package ID does not match expected '${APP_ID}'."
@@ -343,7 +357,7 @@ jobs:
 
           # 4. Verify AAB signature via jarsigner into temp log file (no pipe -> zero Broken pipe / SIGPIPE).
           set +e
-          jarsigner -verify -strict "$AAB_OUT" > "$JARSIGNER_LOG" 2>&1
+          jarsigner -J-Duser.language=en -verify -strict "$AAB_OUT" > "$JARSIGNER_LOG" 2>&1
           JS_EXIT=$?
           set -e
           echo "jarsigner exit code: ${JS_EXIT}"
@@ -369,9 +383,13 @@ jobs:
           fi
 
           # 5. Extract and verify AAB signing certificate SHA-256 fingerprint via keytool (file-based).
-          if ! keytool -printcert -jarfile "$AAB_OUT" > "$AAB_CERT_LOG" 2>&1; then
-            echo "::error::keytool failed to read signing certificate from $(basename "$AAB_OUT")."
-            cat "$AAB_CERT_LOG"
+          set +e
+          keytool -J-Duser.language=en -printcert -jarfile "$AAB_OUT" > "$AAB_CERT_LOG" 2>&1
+          KC_EXIT=$?
+          set -e
+          if [ "$KC_EXIT" -ne 0 ]; then
+            KC_SUMMARY="$(head -n 3 "$AAB_CERT_LOG" | tr '\n' ' ' | cut -c1-300)"
+            echo "::error::keytool failed to read signing certificate from $(basename "$AAB_OUT") (exit=${KC_EXIT}): ${KC_SUMMARY}"
             exit 1
           fi
           cat "$AAB_CERT_LOG"
@@ -379,7 +397,7 @@ jobs:
             echo "::error::Release AAB is signed with a debug certificate! Aborting."
             exit 1
           fi
-          AAB_CERT_SHA256="$(grep -m 1 -E '^\s*SHA256:' "$AAB_CERT_LOG" | sed -E 's/.*SHA256:\s*//' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          AAB_CERT_SHA256="$(awk '/SHA-?256:/ {gsub(/.*SHA-?256:[[:space:]]*/, ""); gsub(/:/, ""); print tolower($1); exit}' "$AAB_CERT_LOG")"
           if ! grep -Eq '^[0-9a-f]{64}$' <<< "$AAB_CERT_SHA256"; then
             echo "::error::Could not extract SHA-256 signing certificate fingerprint from AAB."
             exit 1
