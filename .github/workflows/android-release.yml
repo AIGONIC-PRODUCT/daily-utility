@@ -282,32 +282,36 @@ jobs:
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
           SIGN_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_OUT")"
           printf '%s\n' "$SIGN_OUT"
-          if printf '%s\n' "$SIGN_OUT" | grep -qi "CN=Android Debug"; then
+          if grep -qi "CN=Android Debug" <<< "$SIGN_OUT"; then
             echo "::error::Release APK is signed with a debug certificate! Aborting."
             exit 1
           fi
 
           AAPT2="$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)"
           BADGING="$("$AAPT2" dump badging "$APK_OUT")"
-          PKG_LINE="$(printf '%s\n' "$BADGING" | grep '^package:' | head -n 1)"
+          PKG_LINE="$(grep -m 1 '^package:' <<< "$BADGING")"
           echo "$PKG_LINE"
-          if ! printf '%s\n' "$PKG_LINE" | grep -q "name='${APP_ID}'"; then
+          if ! grep -q "name='${APP_ID}'" <<< "$PKG_LINE"; then
             echo "::error::APK package ID does not match expected '${APP_ID}'."
             exit 1
           fi
-          if ! printf '%s\n' "$PKG_LINE" | grep -q "versionCode='${VERSION_CODE}'"; then
+          if ! grep -q "versionCode='${VERSION_CODE}'" <<< "$PKG_LINE"; then
             echo "::error::APK versionCode does not match expected '${VERSION_CODE}'."
             exit 1
           fi
-          if ! printf '%s\n' "$PKG_LINE" | grep -q "versionName='${VERSION_NAME}'"; then
+          if ! grep -q "versionName='${VERSION_NAME}'" <<< "$PKG_LINE"; then
             echo "::error::APK versionName does not match expected '${VERSION_NAME}'."
             exit 1
           fi
 
-          JARSIGNER_OUT="$(jarsigner -verify -strict "$AAB_OUT" 2>&1)" || true
-          echo "$JARSIGNER_OUT" | tail -n 10
-          if ! printf '%s\n' "$JARSIGNER_OUT" | grep -q "jar verified"; then
-            echo "::error::Release AAB signature verification failed."
+          set +e
+          JARSIGNER_OUT="$(jarsigner -verify -strict "$AAB_OUT" 2>&1)"
+          JS_EXIT=$?
+          set -e
+          printf '%s\n' "$JARSIGNER_OUT" | tail -n 15
+          if ! grep -qi "jar verified" <<< "$JARSIGNER_OUT"; then
+            JS_SUMMARY="$(printf '%s\n' "$JARSIGNER_OUT" | tail -n 5 | tr '\n' ' ' | cut -c1-400)"
+            echo "::error::Release AAB signature verification failed (exit=${JS_EXIT}): ${JS_SUMMARY}"
             exit 1
           fi
 
