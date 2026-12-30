@@ -106,14 +106,14 @@ jobs:
       - name: Build BOW image
         run: docker build -t daily-utility-bow:ci ./bow
       - name: Scan API image with Trivy (advisory)
-        uses: aquasecurity/trivy-action@0.29.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: daily-utility-api:ci
           format: table
           severity: CRITICAL,HIGH
           exit-code: "0"
       - name: Scan Web image with Trivy (advisory)
-        uses: aquasecurity/trivy-action@0.29.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: daily-utility-web:ci
           format: table
