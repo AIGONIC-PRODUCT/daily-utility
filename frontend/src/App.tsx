@@ -2,17 +2,16 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion } from 'framer-motion';
 import { Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Activity, ArrowDown, ArrowLeft, ArrowRight, Bell, Bot, BriefcaseBusiness, CalendarDays, Camera, Check, ChevronRight, Clock3, Copy, CreditCard, ExternalLink, Eye, FileText, Headphones, Home, LogOut, MapPin, MessageSquare, Mic, Moon, Phone, RefreshCw, RotateCcw, Search, Settings, Share2, ShieldCheck, Sparkles, Star, Trash2, Upload, UserRound, Users, Volume2, Wallet, Wrench, X } from 'lucide-react';
+import { AlertTriangle, Activity, ArrowDown, ArrowLeft, ArrowRight, Bell, Bot, CalendarDays, Camera, Check, ChevronRight, Clock3, Copy, CreditCard, ExternalLink, Eye, FileText, Headphones, Home, LogOut, MapPin, MessageSquare, Mic, Moon, Phone, RefreshCw, RotateCcw, Search, Settings, Share2, ShieldCheck, Sparkles, Star, Trash2, Upload, UserRound, Users, Volume2, Wallet, Wrench, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import { API_URL, ApiError, TOKEN_KEY, api, download, getAccessToken, getCurrentCoordinates, isUnauthorizedError, reverseGeocodeAddress, setAccessToken, subscribeUnauthorized } from './services/api';
-import type { Booking, NotificationItem, PromotionalCampaign, Service, ServiceCategory, User } from './features/types';
+import type { Booking, NotificationItem, Service, ServiceCategory, User } from './features/types';
 import { assignUniqueServiceImages, getServiceImage } from './features/service-media';
 import { useAuthStore } from './features/auth/auth-store';
 import { applyThemeToDocument, THEME_STORAGE_KEY, useThemeStore } from './features/theme/theme-store';
 import { useCartStore } from './features/cart/cart-store';
 import i18n, { normalizeLanguage, setAppLanguage, SUPPORTED_LANGUAGES, tx, type AppLanguage } from './i18n';
-import { useUiStore } from './features/ui/ui-store';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useCountUp } from './hooks/useCountUp';
 import { itemVariants, listVariants, pageVariants } from './motion/presets';
@@ -2630,9 +2629,8 @@ function Assistant({ user, onNavigate, onClose }: { user: User; onNavigate: () =
   const invalidateAffectedQueries = (toolsUsed?: string[]) => {
     if (!toolsUsed?.some((tool) => MUTATING_AGENT_TOOLS.has(tool))) return;
     void queryClient.invalidateQueries({ queryKey: ['bookings'] });
-    void queryClient.invalidateQueries({ queryKey: ['worker-jobs'] });
+    void queryClient.invalidateQueries({ queryKey: ['worker-dashboard'] });
     void queryClient.invalidateQueries({ queryKey: ['notifications'] });
-    void queryClient.invalidateQueries({ queryKey: ['wallet'] });
   };
 
   const liveLocationHint = (): string | undefined => {

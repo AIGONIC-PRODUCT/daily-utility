@@ -5,7 +5,6 @@ import httpx
 
 from app.db.session import get_db_pool_status
 from app.endpoint.v1.shared import *
-from app.endpoint.v1.shared import _aware, _booking_data, _check_otp, _event, _get_booking, _issue_invoice, _notify, _notify_agency, _seed, _send_otp_sms, _service_data, _token_response, _user_data
 from app.jobs.queue import get_queue_status
 from app.services.redis_cache import check_redis_health
 from app.services.storage import get_storage_status

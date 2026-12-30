@@ -3,7 +3,6 @@ import time
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
-from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
 
@@ -24,14 +23,6 @@ if is_sqlite:
         settings.database_url,
         connect_args=connect_args,
         pool_pre_ping=True,
-    )
-elif settings.db_use_null_pool:
-    # Compatible with PgBouncer transaction pooling (no client-side pool or startup GUCs).
-    connect_args = {"connect_timeout": settings.db_connect_timeout}
-    engine = create_engine(
-        settings.database_url,
-        connect_args=connect_args,
-        poolclass=NullPool,
     )
 else:
     connect_args = {"connect_timeout": settings.db_connect_timeout}

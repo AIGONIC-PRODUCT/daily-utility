@@ -49,15 +49,21 @@ def _extract_search_terms(query: str | None) -> list[str]:
     return [term for term in raw_terms if term not in _BROAD_CATALOG_TERMS]
 
 
+def _contains_term(term: str, haystack: str) -> bool:
+    if len(term) <= 3:
+        return re.search(rf"\b{re.escape(term)}\b", haystack) is not None
+    return term in haystack
+
+
 def _term_matches(term: str, haystack: str) -> bool:
-    if term in haystack:
+    if _contains_term(term, haystack):
         return True
     for candidate in _TERM_SYNONYMS.get(term, ()):
-        if candidate in haystack:
+        if _contains_term(candidate, haystack):
             return True
-    if len(term) > 4 and term.endswith(("er", "ing")) and term[:-2] in haystack:
+    if len(term) > 4 and term.endswith(("er", "ing")) and _contains_term(term[:-2], haystack):
         return True
-    if len(term) > 5 and term.endswith("ing") and term[:-3] in haystack:
+    if len(term) > 5 and term.endswith("ing") and _contains_term(term[:-3], haystack):
         return True
     return False
 

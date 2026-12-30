@@ -670,53 +670,50 @@ def reschedule_booking(
     )
     db.commit()
     background_tasks.add_task(booking_sockets.publish, booking.id, {"type": "booking_update"})
-    return {"booking": _booking_data(db, booking), "reschedule_fee_amount": 0.0, "currency": "INR"}
+    return {"booking": _booking_data(db, booking, viewer=customer), "reschedule_fee_amount": 0.0, "currency": "INR"}
 
 
-def _verify_arrival_otp_value(db: Session, booking: Booking, submitted_otp: str) -> None:
-    if booking.booking_otp_verified_at is not None:
-        raise HTTPException(status_code=409, detail="Arrival verification has already been completed.")
-    if booking.status in {"cancelled", "completed", "closed"}:
-        raise HTTPException(status_code=409, detail="Arrival OTP is expired or no longer valid for this booking.")
-    if booking.status != "arrived":
-        raise HTTPException(status_code=409, detail="Booking is not in Arrived state. Mark yourself as Arrived first.")
-    stored_otp = str(booking.booking_otp or "").strip()
+def _verify_booking_otp(db: Session, booking: Booking, submitted_otp: str, kind: str) -> None:
+    is_arrival = kind == "arrival"
+    label = "Arrival OTP" if is_arrival else "Completion OTP"
+    verified_attr = "booking_otp_verified_at" if is_arrival else "completion_otp_verified_at"
+    otp_attr = "booking_otp" if is_arrival else "completion_otp"
+    attempts_attr = "booking_otp_attempts" if is_arrival else "completion_otp_attempts"
+
+    if getattr(booking, verified_attr) is not None or (not is_arrival and booking.status in {"completed", "closed"}):
+        raise HTTPException(status_code=409, detail=f"{label} has already been verified and cannot be reused.")
+    if is_arrival and booking.status in {"cancelled", "completed", "closed"}:
+        raise HTTPException(status_code=409, detail=f"{label} is expired or no longer valid for this booking.")
+    expected_status = "arrived" if is_arrival else "in_progress"
+    if booking.status != expected_status:
+        raise HTTPException(status_code=409, detail=f"{label} can only be verified while booking is {expected_status}.")
+    stored_otp = str(getattr(booking, otp_attr) or "").strip()
     if not stored_otp:
-        raise HTTPException(status_code=409, detail="Arrival OTP is not configured for this booking.")
-    if booking.booking_otp_attempts >= settings.otp_max_attempts:
-        raise HTTPException(status_code=429, detail="Maximum Arrival OTP verification attempts reached. Contact support.")
+        raise HTTPException(status_code=409, detail=f"{label} is not configured for this booking.")
+    attempts = getattr(booking, attempts_attr)
+    if attempts >= settings.otp_max_attempts:
+        raise HTTPException(status_code=429, detail=f"Maximum {label} verification attempts reached. Contact support.")
     if not hmac.compare_digest(submitted_otp.strip(), stored_otp):
-        booking.booking_otp_attempts += 1
+        attempts += 1
+        setattr(booking, attempts_attr, attempts)
         try:
             db.commit()
         except SQLAlchemyError as exc:
             db.rollback()
             raise HTTPException(status_code=500, detail="Database update failed. Please try again.") from exc
-        remaining = max(0, settings.otp_max_attempts - booking.booking_otp_attempts)
+        remaining = max(0, settings.otp_max_attempts - attempts)
         if remaining == 0:
-            raise HTTPException(status_code=429, detail="Invalid OTP. Maximum verification attempts reached.")
-        raise HTTPException(status_code=400, detail=f"Invalid OTP. {remaining} attempt(s) remaining.")
-    booking.booking_otp_verified_at = now_utc()
+            raise HTTPException(status_code=429, detail=f"Invalid {label}. Maximum verification attempts reached.")
+        raise HTTPException(status_code=400, detail=f"Invalid {label}. {remaining} attempt(s) remaining.")
+    setattr(booking, verified_attr, now_utc())
+
+
+def _verify_arrival_otp_value(db: Session, booking: Booking, submitted_otp: str) -> None:
+    _verify_booking_otp(db, booking, submitted_otp, "arrival")
 
 
 def _verify_completion_otp_value(db: Session, booking: Booking, submitted_otp: str) -> None:
-    if booking.completion_otp_verified_at is not None or booking.status in {"completed", "closed"}:
-        raise HTTPException(status_code=409, detail="Completion OTP has already been verified and cannot be reused")
-    if booking.status != "in_progress":
-        raise HTTPException(status_code=409, detail="Completion OTP can only be verified while the service is in progress")
-    stored_otp = str(booking.completion_otp or "").strip()
-    if not stored_otp:
-        raise HTTPException(status_code=409, detail="Completion OTP is not configured for this booking")
-    if booking.completion_otp_attempts >= settings.otp_max_attempts:
-        raise HTTPException(status_code=429, detail="Maximum Completion OTP verification attempts reached. Contact support.")
-    if not hmac.compare_digest(submitted_otp.strip(), stored_otp):
-        booking.completion_otp_attempts += 1
-        db.commit()
-        remaining = max(0, settings.otp_max_attempts - booking.completion_otp_attempts)
-        if remaining == 0:
-            raise HTTPException(status_code=429, detail="Incorrect Completion OTP. Maximum verification attempts reached.")
-        raise HTTPException(status_code=400, detail=f"Incorrect Completion OTP. {remaining} attempt(s) remaining.")
-    booking.completion_otp_verified_at = now_utc()
+    _verify_booking_otp(db, booking, submitted_otp, "completion")
 
 
 @router.patch(f"{settings.api_prefix}/bookings/{{booking_id}}/status")
@@ -728,14 +725,14 @@ def update_booking_status(booking_id: str, payload: StatusRequest, background_ta
         raise HTTPException(status_code=409, detail=f"Status cannot move from {booking.status} to {payload.status}")
     if payload.status == "in_progress" and booking.booking_otp and booking.booking_otp_verified_at is None:
         if payload.otp:
-            _verify_arrival_otp_value(db, booking, payload.otp)
+            _verify_booking_otp(db, booking, payload.otp, "arrival")
             _event(db, booking, worker, "booking_otp_verified", booking.status, "in_progress", "Arrival OTP verified")
         else:
             raise HTTPException(status_code=409, detail="Verify the customer's Arrival OTP before starting the service")
     elif payload.status == "completed" and payload.otp:
-        _verify_completion_otp_value(db, booking, payload.otp)
+        _verify_booking_otp(db, booking, payload.otp, "completion")
     elif payload.otp:
-        _verify_arrival_otp_value(db, booking, payload.otp)
+        _verify_booking_otp(db, booking, payload.otp, "arrival")
         _event(db, booking, worker, "booking_otp_verified", booking.status, booking.status, "Arrival OTP verified")
     old_status = booking.status
     if payload.status == "completed":
@@ -1155,17 +1152,6 @@ def mark_booking_messages_read(
     return {"unread_count": 0}
 
 
-def _classify_complaint(description: str) -> str:
-    text = description.casefold()
-    if any(word in text for word in ("charge", "bill", "invoice", "refund", "overcharge", "price", "payment", "cash")):
-        return "Billing & Charges"
-    if any(word in text for word in ("late", "delay", "rude", "behav", "no-show", "absent", "didn't arrive")):
-        return "Punctuality & Conduct"
-    if any(word in text for word in ("damage", "broken", "unsafe", "leak again", "not working", "incomplete", "quality")):
-        return "Service Quality"
-    return "General Support"
-
-
 @router.post(f"{settings.api_prefix}/complaints", status_code=201)
 def create_complaint(payload: ComplaintCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     against_id = payload.against_user_id
@@ -1175,20 +1161,20 @@ def create_complaint(payload: ComplaintCreate, db: Session = Depends(get_db), us
         booking_id = booking.id
         if not against_id:
             against_id = booking.worker_id if user.id == booking.customer_id else booking.customer_id
-    classification = _classify_complaint(payload.description)
+    category = payload.category.strip()
     row = Complaint(
         booking_id=booking_id,
         reporter_id=user.id,
         against_user_id=against_id,
         kind=payload.kind,
-        category=payload.category.strip(),
+        category=category,
         severity=payload.severity,
         description=payload.description.strip(),
-        ai_classification=classification,
+        ai_classification=category,
         status="open",
     )
     db.add(row)
-    _notify_agency(db, f"New {payload.kind} ({classification})", f"{user.name}: {payload.description.strip()[:120]}", "complaint", booking_id)
+    _notify_agency(db, f"New {payload.kind} ({category})", f"{user.name}: {payload.description.strip()[:120]}", "complaint", booking_id)
     db.commit()
     return {
         "id": row.id, "booking_id": row.booking_id, "kind": row.kind, "category": row.category,
@@ -1252,8 +1238,10 @@ ACTIVE_TRACKING_STATUSES = {"accepted", "on_the_way", "arrived", "in_progress"}
 
 def _masked_service_location(address: str) -> str:
     parts = [part.strip() for part in (address or "").split(",") if part.strip()]
-    if len(parts) >= 2:
+    if len(parts) >= 3:
         return ", ".join(parts[-2:])
+    if len(parts) == 2:
+        return parts[-1]
     if len(parts) == 1:
         cleaned = re.sub(r"^\s*[#\w-]*\d+[a-zA-Z0-9/\-]*\s+", "", parts[0]).strip()
         return cleaned or "Service area"

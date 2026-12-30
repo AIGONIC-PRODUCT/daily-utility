@@ -563,9 +563,11 @@ def list_all_payouts(db: Session = Depends(get_db), agency: User = Depends(requi
 
 @router.patch(f"{settings.api_prefix}/agency/payouts/{{payout_id}}")
 def update_payout_status(payout_id: str, payload: PayoutStatusUpdate, db: Session = Depends(get_db), agency: User = Depends(require_roles("agency"))):
-    row = db.get(WorkerPayout, payout_id)
+    row = db.scalar(select(WorkerPayout).where(WorkerPayout.id == payout_id).with_for_update())
     if not row:
         raise HTTPException(status_code=404, detail="Payout request not found")
+    if row.status in {"paid", "rejected"} and payload.status != row.status:
+        raise HTTPException(status_code=409, detail=f"Payout is already {row.status} and cannot move to {payload.status}")
     row.status = payload.status
     row.reference_note = payload.reference_note.strip()
     if payload.status in {"paid", "rejected"}:

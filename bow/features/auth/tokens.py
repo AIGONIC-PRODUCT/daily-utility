@@ -105,18 +105,17 @@ class GatewayAuthASGIMiddleware:
             key.decode("latin-1").lower(): value.decode("latin-1")
             for key, value in scope.get("headers", [])
         }
-        if settings.service_auth_secret or settings.app_env.lower() == "production":
-            set_request_stage("auth.verify_gateway_service_token")
-            try:
-                verify_backend_service_token(raw_headers.get("x-service-token"))
-            except PermissionError as exc:
-                logger.warning("Gateway auth rejected on %s %s: %s", scope_type, path, exc)
-                if scope_type == "websocket":
-                    await send({"type": "websocket.close", "code": 1008})
-                    return
-                response = JSONResponse(status_code=401, content={"detail": str(exc)})
-                await response(scope, receive, send)
+        set_request_stage("auth.verify_gateway_service_token")
+        try:
+            verify_backend_service_token(raw_headers.get("x-service-token"))
+        except PermissionError as exc:
+            logger.warning("Gateway auth rejected on %s %s: %s", scope_type, path, exc)
+            if scope_type == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
                 return
+            response = JSONResponse(status_code=401, content={"detail": str(exc)})
+            await response(scope, receive, send)
+            return
 
         pre_minted = raw_headers.get("x-mcp-token")
         reset_tok = _request_mcp_token.set(pre_minted.strip() if pre_minted else None)

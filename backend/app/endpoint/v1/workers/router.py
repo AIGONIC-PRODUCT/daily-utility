@@ -539,6 +539,8 @@ def list_worker_payouts(
 
 @router.post(f"{settings.api_prefix}/worker/payouts", status_code=201)
 def request_worker_payout(payload: WorkerPayoutCreate, db: Session = Depends(get_db), worker: User = Depends(require_roles("worker"))):
+    # Serialize concurrent payout claims per worker to prevent double-withdrawal.
+    db.scalar(select(User).where(User.id == worker.id).with_for_update())
     summary = _worker_earnings_summary(db, worker.id, period="month")
     eligible = summary["all_time_eligible_for_payout"]
     if eligible <= 0:

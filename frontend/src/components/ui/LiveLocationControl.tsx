@@ -12,11 +12,12 @@ import { Button, Input } from './primitives';
 
 function useLocationSave() {
   const user = useAuthStore((s) => s.user);
-  const setUser = useAuthStore((s) => s.setUser);
   return {
     persist: Boolean(user),
     onSaved: (saved: { latitude: number | null; longitude: number | null; address: string; updated_at?: string | null }) => {
-      if (user) setUser({ ...user, saved_location: saved });
+      // Read latest auth state so a slow GPS save finishing after logout never re-authenticates.
+      const { user: current, setUser } = useAuthStore.getState();
+      if (current) setUser({ ...current, saved_location: saved });
       toast.success(tx('Location saved to your profile.'));
     },
   };

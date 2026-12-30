@@ -169,7 +169,7 @@ class MarketplaceEnhancementsTests(unittest.TestCase):
         self.assertEqual(msg["sender_role"], "customer")
 
         comp = create_complaint(ComplaintCreate(booking_id=booking.id, kind="complaint", category="Billing", severity="high", description="Overcharge dispute on invoice"), self.db, self.customer)
-        self.assertEqual(comp["ai_classification"], "Billing & Charges")
+        self.assertEqual(comp["ai_classification"], "Billing")
         self.assertEqual(len(list_all_complaints(self.db, self.agency)), 1)
 
         analytics = agency_analytics(self.db, self.agency)

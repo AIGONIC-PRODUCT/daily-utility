@@ -65,8 +65,8 @@ jobs:
             PREV_SHA="$(git rev-parse HEAD)"
             echo "PREV_SHA=$PREV_SHA"
             mkdir -p backups/pre-deploy
-            if [ -n "${PG_BACKUP_CMD:-}" ]; then
-              eval "$PG_BACKUP_CMD"
+            if [ -x ./scripts/backup_postgres.sh ]; then
+              ./scripts/backup_postgres.sh
             fi
             git fetch --all --tags
             git checkout "$DEPLOY_REF"

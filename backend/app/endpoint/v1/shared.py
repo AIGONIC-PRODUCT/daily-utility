@@ -1,22 +1,18 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from io import BytesIO
 import hmac
 import math
 from pathlib import Path
 from secrets import randbelow, token_hex
-import bcrypt
 import httpx
-import jwt
-from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile, WebSocket, WebSocketDisconnect, status
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Depends, File, HTTPException, Response, UploadFile, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.dependencies import AUTH_COOKIE_NAME, get_current_user, get_db, require_roles
 from app.core.security import create_access_token, hash_password, new_otp, otp_hash, verify_otp_hash, verify_password, decode_access_token
-from app.db.session import Base, SessionLocal, engine
+from app.db.session import SessionLocal
 from app.models import (
     AdminAuditLog, AgencyBranch, Booking, BookingEvent, BookingItem, BookingLocation,
     BookingMessage, BookingOffer, BookingShareLink, BookingWorkPhoto, ChargeRequest, Complaint,
@@ -387,7 +383,8 @@ def _bookings_data(db: Session, bookings: list[Booking], include_private: bool =
         completed_at = _aware(completed_event.created_at) if completed_event is not None else None
         location = locations.get(booking.id)
         can_view_arrival_otp = (
-            (viewer is None or viewer.role == "agency" or viewer.id == booking.customer_id)
+            viewer is not None
+            and (viewer.role == "agency" or viewer.id == booking.customer_id)
             and booking.booking_otp_verified_at is None
         )
         can_view_completion_otp = viewer is not None and viewer.role == "agency"
@@ -397,8 +394,9 @@ def _bookings_data(db: Session, bookings: list[Booking], include_private: bool =
         )
         can_expose_worker_phone = bool(
             show_worker_card
+            and viewer is not None
             and booking.status in {"accepted", "on_the_way", "arrived", "in_progress"}
-            and (viewer is None or viewer.role == "agency" or viewer.id in {booking.customer_id, booking.worker_id})
+            and (viewer.role == "agency" or viewer.id in {booking.customer_id, booking.worker_id})
         )
         worker_details = (
             {
@@ -426,18 +424,18 @@ def _bookings_data(db: Session, bookings: list[Booking], include_private: bool =
         )
         can_view_customer_details = bool(
             customer is not None
+            and viewer is not None
             and (
-                viewer is None
-                or viewer.role == "agency"
+                viewer.role == "agency"
                 or viewer.id == booking.customer_id
                 or is_authorized_worker_for_booking
             )
         )
         can_expose_customer_phone = bool(
             can_view_customer_details
+            and viewer is not None
             and (
-                viewer is None
-                or viewer.role == "agency"
+                viewer.role == "agency"
                 or viewer.id == booking.customer_id
                 or (
                     is_authorized_worker_for_booking

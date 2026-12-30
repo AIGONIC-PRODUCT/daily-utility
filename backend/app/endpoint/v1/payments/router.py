@@ -66,6 +66,8 @@ def _finalize_online_payment(
     actor: User | None = None,
 ) -> Invoice:
     paid_at = booking.payment_confirmed_at or now_utc()
+    if booking.payment_method == "cash" and booking.payment_status in {"paid", "partially_refunded", "refunded"}:
+        raise HTTPException(status_code=409, detail="Booking has already been paid in cash")
     already_paid = booking.payment_status in {"paid", "partially_refunded", "refunded"} and payment_order.status == "paid"
     payment_order.status = "paid"
     payment_order.provider_payment_id = provider_payment_id

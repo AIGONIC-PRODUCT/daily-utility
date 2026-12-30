@@ -2,7 +2,7 @@ import http from 'k6/http';
 import { check, group, sleep } from 'k6';
 import { Rate } from 'k6/metrics';
 
-const BASE_URL = (__ENV.BASE_URL || 'http://localhost:8002').replace(/\/$/, '');
+const BASE_URL = (__ENV.BASE_URL || 'http://localhost:8001').replace(/\/$/, '');
 const AUTH_TOKEN = __ENV.AUTH_TOKEN || '';
 const PROFILE = String(__ENV.PROFILE || '100');
 

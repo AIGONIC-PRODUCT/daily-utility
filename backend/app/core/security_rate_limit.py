@@ -51,18 +51,19 @@ def _consume_token(bucket_key: str, limit: int, window_seconds: int = _WINDOW_SE
     client = redis_cache.get_redis_client()
     if client is not None:
         try:
-            pipe = client.pipeline()
-            pipe.incr(bucket_key)
-            pipe.ttl(bucket_key)
-            count, ttl = pipe.execute()
-            count = int(count)
-            ttl = int(ttl)
-            if ttl < 0:
-                client.expire(bucket_key, window_seconds)
-                ttl = window_seconds
-            allowed = count <= limit
-            remaining = max(0, limit - count)
-            return allowed, remaining, max(1, ttl)
+            # Atomic INCR + conditional EXPIRE so a crash can't leave a permanent key.
+            count, ttl = client.eval(
+                "local c = redis.call('INCR', KEYS[1]); "
+                "if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end; "
+                "local t = redis.call('TTL', KEYS[1]); "
+                "if t < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]); t = tonumber(ARGV[1]); end; "
+                "return {c, t}",
+                1,
+                bucket_key,
+                window_seconds,
+            )
+            count, ttl = int(count), int(ttl)
+            return count <= limit, max(0, limit - count), max(1, ttl)
         except Exception:
             pass
 
@@ -73,11 +74,11 @@ def _consume_token(bucket_key: str, limit: int, window_seconds: int = _WINDOW_SE
             count, reset_at = 0, now + window_seconds
         count += 1
         _mem_buckets[bucket_key] = (count, reset_at)
-        # Keep memory bounded if many distinct IPs hit during a Redis outage
         if len(_mem_buckets) > 10_000:
-            expired = [k for k, (_c, r) in _mem_buckets.items() if now >= r]
-            for k in expired:
+            for k in [k for k, (_c, r) in _mem_buckets.items() if now >= r]:
                 _mem_buckets.pop(k, None)
+            if len(_mem_buckets) > 10_000:
+                _mem_buckets.clear()
         retry_after = max(1, int(math.ceil(reset_at - now)))
         return count <= limit, max(0, limit - count), retry_after
 

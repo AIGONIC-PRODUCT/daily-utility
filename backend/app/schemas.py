@@ -300,6 +300,13 @@ class AddressCreate(BaseModel):
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
 
+    @field_validator("longitude")
+    @classmethod
+    def require_coordinate_pair(cls, value: float | None, info):
+        if (info.data.get("latitude") is None) != (value is None):
+            raise ValueError("Provide both latitude and longitude, or neither")
+        return value
+
 
 class ReviewCreate(BaseModel):
     rating: int = Field(ge=1, le=5)
@@ -331,7 +338,7 @@ class AgentChatGatewayRequest(BaseModel):
 
 class ConversationMessageCreate(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
-    role: Literal["user", "assistant"] = "user"
+    role: Literal["user"] = "user"
     booking_id: str | None = Field(default=None, max_length=36)
 
 

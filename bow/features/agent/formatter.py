@@ -115,6 +115,9 @@ def build_ui_card(tool_payload: Any, pending: dict[str, Any] | None) -> UICard |
         elif tool_payload and isinstance(tool_payload[0], dict) and "message" in tool_payload[0]:
             title = "Booking Messages"
             card_type = "info"
+        elif tool_payload and isinstance(tool_payload[0], dict) and "label" in tool_payload[0] and "address" in tool_payload[0]:
+            title = "Saved Addresses"
+            card_type = "info"
         else:
             title = "Your Bookings"
             card_type = "bookings_list"

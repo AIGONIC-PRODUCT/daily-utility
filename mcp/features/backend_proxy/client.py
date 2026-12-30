@@ -154,7 +154,12 @@ async def backend_request(
             detail,
             elapsed_ms,
         )
-        raise ToolError(detail or f"Backend rejected request ({response.status_code})")
+        message = detail if isinstance(detail, str) else (
+            "; ".join(str(item.get("msg", item)) if isinstance(item, dict) else str(item) for item in detail)
+            if isinstance(detail, list)
+            else f"Backend rejected request ({response.status_code})"
+        )
+        raise ToolError(message)
 
     logger.debug("Backend request done %s %s status=%s elapsed_ms=%.2f", method, path, response.status_code, elapsed_ms)
     if response.status_code == 204 or not response.content:

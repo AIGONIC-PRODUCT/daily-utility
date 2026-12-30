@@ -36,7 +36,6 @@ class Settings(BaseSettings):
     db_connect_timeout: int = 10
     db_statement_timeout_ms: int = 15000
     db_slow_query_threshold_ms: int = 500
-    db_use_null_pool: bool = False
     jwt_secret: str = "change-this-development-secret-before-deployment"
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = 60 * 24
@@ -88,10 +87,9 @@ class Settings(BaseSettings):
     s3_access_key_id: str = ""
     s3_secret_access_key: str = ""
     s3_presigned_url_expire_seconds: int = 300
-    sentry_dsn: str = ""
-    sentry_traces_sample_rate: float = 0.1
-    metrics_enabled: bool = True
-    metrics_token: str = ""
+    logfire_token: str = ""
+    logfire_service_name: str = "Aigonic-backend"
+    logfire_service_version: str = "1.0.0"
     twilio_account_sid: str = ""
     twilio_auth_token: str = ""
     twilio_from: str = ""

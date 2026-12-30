@@ -1,11 +1,11 @@
 from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.config import settings
-from app.core.observability import ObservabilityMiddleware, init_sentry, metrics_response
+from app.core.observability import ObservabilityMiddleware, configure_logfire
 from app.core.security_middleware import SecurityHeadersMiddleware
 from app.core.security_rate_limit import RateLimitMiddleware
 from app.db.session import Base, SessionLocal, engine, migrate_existing_schema
@@ -13,9 +13,8 @@ from app.endpoint.v1.shared import _seed
 from app.endpoint.v1.router import api_v1_router
 from app.realtime import booking_sockets
 
-init_sentry()
-
 app = FastAPI(title=settings.app_name, version="1.0.0", docs_url="/docs", redoc_url="/redoc")
+configure_logfire(app, engine)
 app.add_middleware(ObservabilityMiddleware)
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
@@ -29,11 +28,6 @@ app.add_middleware(
 )
 
 app.include_router(api_v1_router)
-
-
-@app.get("/metrics", include_in_schema=False)
-def prometheus_metrics(authorization: str | None = Header(default=None)):
-    return metrics_response(authorization)
 
 
 _DEFAULT_DEV_JWT_SECRET = "change-this-development-secret-before-deployment"

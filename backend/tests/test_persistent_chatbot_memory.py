@@ -98,12 +98,13 @@ class PersistentChatbotMemoryTests(unittest.TestCase):
                 json={"role": "user", "content": "AC is leaking water", "booking_id": self.b1_id},
             )
             self.assertEqual(m1.status_code, 201, m1.text)
+            # Users cannot spoof assistant messages via the client append endpoint
             m2 = self.client.post(
                 "/api/agent/sessions/bk1-thread/messages",
                 headers=h1,
                 json={"role": "assistant", "content": "The technician will check the drain line."},
             )
-            self.assertEqual(m2.status_code, 201, m2.text)
+            self.assertEqual(m2.status_code, 422, m2.text)
 
             # Separate booking has a separate conversation
             m3 = self.client.post(
@@ -121,7 +122,6 @@ class PersistentChatbotMemoryTests(unittest.TestCase):
             self.assertEqual(body1["service_name"], "AC Repair")
             self.assertEqual([m["content"] for m in body1["messages"]], [
                 "AC is leaking water",
-                "The technician will check the drain line.",
             ])
 
             hist2 = self.client.get("/api/agent/sessions/bk2-thread/messages", headers=h1)
@@ -148,7 +148,7 @@ class PersistentChatbotMemoryTests(unittest.TestCase):
 
             after = self.client.get("/api/agent/sessions/bk1-thread/messages", headers=h1).json()
             self.assertEqual(after["status"], "completed")
-            self.assertEqual(len(after["messages"]), 2)
+            self.assertEqual(len(after["messages"]), 1)
             self.assertIsNotNone(after["closed_at"])
 
             # Active vs completed filtering works

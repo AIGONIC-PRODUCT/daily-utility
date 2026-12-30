@@ -158,7 +158,13 @@ class ConversationSummaryAgent:
                         HumanMessage(content=prompt),
                     ]
                 )
-                text = str(getattr(ai_msg, "content", "") or "").strip()
+                raw_content = getattr(ai_msg, "content", "")
+                if isinstance(raw_content, list):
+                    text = "\n".join(
+                        str(p.get("text", "")) for p in raw_content if isinstance(p, dict) and p.get("text")
+                    ).strip()
+                else:
+                    text = str(raw_content or "").strip()
                 if text:
                     return text[: settings.token_budget_summary_tokens * 4]
             except Exception as exc:

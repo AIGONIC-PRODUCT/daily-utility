@@ -9,6 +9,13 @@ x-logging: &default-logging
 services:
   api:
     ports: !reset []
+    environment:
+      APP_ENV: production
+      OTP_DEV_MODE: "false"
+      SEED_TEST_ACCOUNTS: "false"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      SERVICE_AUTH_SECRET: ${SERVICE_AUTH_SECRET:?Set SERVICE_AUTH_SECRET in .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
     deploy:
       replicas: 2
       resources:

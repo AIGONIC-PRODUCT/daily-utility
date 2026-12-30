@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.dependencies import AUTH_COOKIE_NAME, get_auth_token, get_current_user
 from app.core.security import create_backend_to_bow_service_token, create_mcp_token, decode_access_token
-from app.db.session import get_db
+from app.db.session import SessionLocal, get_db
 from app.models import User
 from app.schemas import AgentChatGatewayRequest, AgentConfirmGatewayRequest, ConversationMessageCreate
 from app.services import conversation_memory
@@ -22,7 +22,7 @@ from app.services import conversation_memory
 router = APIRouter()
 
 
-def _trace_headers_from_request(request: Request | None) -> dict[str, str]:
+def _trace_headers_from_request(request: Request | WebSocket | None) -> dict[str, str]:
     if request is None:
         return {}
     headers: dict[str, str] = {}
@@ -126,17 +126,14 @@ async def agent_chat_gateway(
     body["conversation_id"] = session.id
     body["context_window"] = context_window
 
-    try:
-        result = await _proxy_bow_http(
-            "POST",
-            "/agent/chat",
-            user,
-            token,
-            json_body=body,
-            trace_headers=_trace_headers_from_request(request),
-        )
-    except HTTPException:
-        raise
+    result = await _proxy_bow_http(
+        "POST",
+        "/agent/chat",
+        user,
+        token,
+        json_body=body,
+        trace_headers=_trace_headers_from_request(request),
+    )
 
     reply_text = (result.get("reply") or result.get("response") or result.get("message") or "").strip()
     if reply_text:
@@ -183,8 +180,7 @@ async def agent_thread_gateway(
 
 
 @router.get(f"{settings.api_prefix}/agent/sessions")
-async def agent_sessions_gateway(
-    request: Request,
+def agent_sessions_gateway(
     limit: int = 50,
     status_filter: str = "all",
     booking_id: str | None = None,
@@ -201,9 +197,8 @@ async def agent_sessions_gateway(
 
 
 @router.get(f"{settings.api_prefix}/agent/sessions/{{thread_id}}/messages")
-async def agent_session_messages_gateway(
+def agent_session_messages_gateway(
     thread_id: str,
-    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -211,7 +206,7 @@ async def agent_session_messages_gateway(
 
 
 @router.post(f"{settings.api_prefix}/agent/sessions/{{thread_id}}/messages", status_code=201)
-async def append_agent_session_message(
+def append_agent_session_message(
     thread_id: str,
     payload: ConversationMessageCreate,
     db: Session = Depends(get_db),
@@ -272,7 +267,7 @@ def _load_active_user(token: str, db: Session) -> User:
 
 
 @router.websocket(f"{settings.api_prefix}/ws/agent")
-async def agent_websocket_gateway(websocket: WebSocket, db: Session = Depends(get_db)):
+async def agent_websocket_gateway(websocket: WebSocket):
     """Authenticated WebSocket gateway relaying voice/text frames to BOW /agent/ws."""
     await websocket.accept()
 
@@ -309,27 +304,19 @@ async def agent_websocket_gateway(websocket: WebSocket, db: Session = Depends(ge
             need_auth_ack = True
 
         try:
-            user = _load_active_user(resolved_token, db)
+            with SessionLocal() as db:
+                user = _load_active_user(resolved_token, db)
         except HTTPException as exc:
             await websocket.send_json({"type": "error", "code": exc.status_code, "detail": exc.detail})
             await websocket.close(code=1008)
             return
-        finally:
-            db.close()
 
         if not settings.bow_url or not settings.service_auth_secret:
             await websocket.send_json({"type": "error", "code": 503, "detail": "BOW agent service is not configured"})
             await websocket.close(code=1011)
             return
 
-        trace_headers = {
-            k: websocket.headers.get(k, "")
-            for k in ("x-request-id", "traceparent", "tracestate")
-            if websocket.headers.get(k)
-        }
-        if "x-request-id" not in trace_headers:
-            trace_headers["x-request-id"] = uuid4().hex[:12]
-        bow_headers = _build_bow_headers(user, resolved_token, trace_headers)
+        bow_headers = _build_bow_headers(user, resolved_token, _trace_headers_from_request(websocket))
 
         try:
             async with websockets.connect(

@@ -1,21 +1,17 @@
 import logging
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
-from app.core.observability import init_sentry, normalize_metric_path, reset_metrics
+from app.core.observability import configure_logfire, normalize_path
 from app.main import app
 
 
 class Phase8ObservabilityTests(unittest.TestCase):
     def setUp(self):
-        reset_metrics()
         self.client = TestClient(app)
-
-    def tearDown(self):
-        reset_metrics()
 
     def test_request_id_and_pii_free_json_log(self):
         with self.assertLogs("daily_utility.access", level=logging.INFO) as captured:
@@ -29,29 +25,28 @@ class Phase8ObservabilityTests(unittest.TestCase):
         self.assertNotIn("TOP_SECRET_JWT_TOKEN", joined)
         self.assertIn('"path": "/api/auth/config"', joined)
 
-    def test_metric_path_normalization(self):
+    def test_path_normalization(self):
         self.assertEqual(
-            normalize_metric_path("/api/bookings/123e4567-e89b-12d3-a456-426614174000"),
+            normalize_path("/api/bookings/123e4567-e89b-12d3-a456-426614174000"),
             "/api/bookings/{id}",
         )
-        self.assertEqual(normalize_metric_path("/api/services/42"), "/api/services/{id}")
-        self.assertEqual(normalize_metric_path("/api/track/secret-share-abc"), "/api/track/{token}")
+        self.assertEqual(normalize_path("/api/services/42"), "/api/services/{id}")
+        self.assertEqual(normalize_path("/api/track/secret-share-abc"), "/api/track/{token}")
 
-    def test_prometheus_metrics_and_optional_token_auth(self):
-        self.client.get("/api/auth/config")
-        res = self.client.get("/metrics")
-        self.assertEqual(res.status_code, 200)
-        self.assertIn("daily_utility_http_requests_total", res.text)
-        self.assertIn('path="/api/auth/config"', res.text)
+    def test_prometheus_metrics_endpoint_removed(self):
+        self.assertEqual(self.client.get("/metrics").status_code, 404)
 
-        with patch.object(settings, "metrics_token", "scrape-secret-123"):
-            self.assertEqual(self.client.get("/metrics").status_code, 401)
-            ok = self.client.get("/metrics", headers={"Authorization": "Bearer scrape-secret-123"})
-            self.assertEqual(ok.status_code, 200)
-
-    def test_sentry_disabled_without_dsn(self):
-        with patch.object(settings, "sentry_dsn", ""):
-            self.assertFalse(init_sentry())
+    def test_configure_logfire_instruments_backend_when_installed(self):
+        fake_logfire = MagicMock()
+        with patch.dict("sys.modules", {"logfire": fake_logfire}), \
+             patch("app.core.observability._LOGFIRE_CONFIGURED", False), \
+             patch.object(settings, "logfire_token", "test-token"), \
+             patch.object(settings, "logfire_service_name", "Aigonic-backend"):
+            self.assertTrue(configure_logfire(app=MagicMock(), db_engine=MagicMock()))
+        fake_logfire.configure.assert_called_once()
+        fake_logfire.instrument_httpx.assert_called_once_with(capture_headers=False)
+        fake_logfire.instrument_fastapi.assert_called_once()
+        fake_logfire.instrument_sqlalchemy.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -2,10 +2,7 @@ from fastapi import APIRouter
 from sqlalchemy import or_
 
 from app.endpoint.v1.shared import *
-from app.endpoint.v1.shared import (
-    CUSTOMER_ALLOWED_BOOKING_NOTIFICATION_TITLES,
-    _aware, _booking_data, _check_otp, _event, _get_booking, _issue_invoice, _notify, _notify_agency, _seed, _send_otp_sms, _service_data, _token_response, _user_data,
-)
+from app.endpoint.v1.shared import CUSTOMER_ALLOWED_BOOKING_NOTIFICATION_TITLES
 
 router = APIRouter()
 
