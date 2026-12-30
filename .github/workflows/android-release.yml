@@ -327,9 +327,10 @@ jobs:
             echo "::error::Release APK is signed with a debug certificate! Aborting."
             exit 1
           fi
-          APK_CERT_SHA256="$(awk '/Signer #1 certificate SHA-256 digest:/ {gsub(/.*:[[:space:]]*/, ""); print tolower($1); exit}' "$APKSIGNER_LOG")"
+          APK_CERT_SHA256="$(awk 'BEGIN{IGNORECASE=1} /certificate sha-?256 digest:/ {sub(/^.*digest:[[:space:]]*/, ""); gsub(/[^0-9A-Fa-f]/, ""); print tolower($0); exit}' "$APKSIGNER_LOG")"
           if ! grep -Eq '^[0-9a-f]{64}$' <<< "$APK_CERT_SHA256"; then
-            echo "::error::Could not extract SHA-256 signing certificate fingerprint from APK."
+            AS_DIGEST_LINES="$(grep -iE 'signer|sha-?256|digest' "$APKSIGNER_LOG" | head -n 5 | tr '\n' ' ' | cut -c1-300 || true)"
+            echo "::error::Could not extract SHA-256 signing certificate fingerprint from APK: ${AS_DIGEST_LINES}"
             exit 1
           fi
 
