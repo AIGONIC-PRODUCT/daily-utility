@@ -2,7 +2,7 @@
 
 ## Package Details
 - **Application ID / Package Name**: `aigonicai.com`
-- **Artifact Uploaded**: `Daily-Utility-release.aab` (signed Android App Bundle)
+- **Artifact Uploaded**: `Daily-Utility-v<version>.aab` (signed Android App Bundle)
 - **Action**: `r0adkll/upload-google-play@v1`
 
 ## One-Time Google Play Console Setup

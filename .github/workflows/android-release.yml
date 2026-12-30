@@ -22,7 +22,7 @@ on:
         required: false
         default: ""
       publish_release:
-        description: "Publish GitHub Release with Daily-Utility-release.apk, .aab, checksums & version.json"
+        description: "Publish GitHub Release with Daily-Utility-v<version>.apk, .aab, checksums & version.json"
         type: boolean
         required: false
         default: false
@@ -84,8 +84,11 @@ jobs:
         env:
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
           INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           RUN_NUMBER: ${{ github.run_number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           EXPECTED_APP_ID="aigonicai.com"
@@ -108,7 +111,7 @@ jobs:
             fi
           fi
           if ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$'; then
-            echo "::error::Invalid VERSION_NAME '$VERSION_NAME'. Expected semantic version (e.g. 1.0.0, 1.0.1, 1.1.0)."
+            echo "::error::Invalid VERSION_NAME '$VERSION_NAME'. Expected semantic version (e.g. 1.0.0, 1.0.1, 1.1.0, 2.0.0)."
             exit 1
           fi
 
@@ -122,6 +125,29 @@ jobs:
             exit 1
           fi
 
+          # Duplicate-tag / duplicate-release guard (fail fast before building).
+          TAG_NAME="v${VERSION_NAME}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUBLISH_RELEASE" = "true" ]; then
+            TAG_STATUS="$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/git/ref/tags/${TAG_NAME}")"
+            if [ "$TAG_STATUS" = "200" ]; then
+              echo "::error::Git tag '${TAG_NAME}' already exists. Refusing to overwrite an existing version; choose a new semantic version."
+              exit 1
+            fi
+          fi
+          if [[ "${{ github.ref }}" == refs/tags/v* ]] || { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUBLISH_RELEASE" = "true" ]; }; then
+            REL_STATUS="$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/releases/tags/${TAG_NAME}")"
+            if [ "$REL_STATUS" = "200" ]; then
+              echo "::error::GitHub Release '${TAG_NAME}' already exists. Refusing to overwrite or delete an existing release."
+              exit 1
+            fi
+          fi
+
           ARTIFACT_NAME="Daily-Utility-android-v${VERSION_NAME}"
           echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
           echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
@@ -130,7 +156,7 @@ jobs:
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "app_id=${EXPECTED_APP_ID}" >> "$GITHUB_OUTPUT"
           echo "artifact_name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Validated config: appId=${EXPECTED_APP_ID}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}"
+          echo "Validated config: appId=${EXPECTED_APP_ID}, tag=${TAG_NAME}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}"
 
       - name: Run frontend TypeScript check
         run: npm run typecheck --workspace=@worker-connect/web
@@ -248,8 +274,8 @@ jobs:
             exit 1
           fi
 
-          APK_OUT="release-artifacts/Daily-Utility-release.apk"
-          AAB_OUT="release-artifacts/Daily-Utility-release.aab"
+          APK_OUT="release-artifacts/Daily-Utility-v${VERSION_NAME}.apk"
+          AAB_OUT="release-artifacts/Daily-Utility-v${VERSION_NAME}.aab"
           cp "$APK_IN" "$APK_OUT"
           cp "$AAB_IN" "$AAB_OUT"
 
@@ -296,11 +322,11 @@ jobs:
             "versionCode": ${VERSION_CODE},
             "versionName": "${VERSION_NAME}",
             "signed": true,
-            "apkFile": "Daily-Utility-release.apk",
+            "apkFile": "Daily-Utility-v${VERSION_NAME}.apk",
             "sha256": "${APK_SHA256}",
-            "aabFile": "Daily-Utility-release.aab",
+            "aabFile": "Daily-Utility-v${VERSION_NAME}.aab",
             "aabSha256": "${AAB_SHA256}",
-            "downloadUrl": "https://github.com/${{ github.repository }}/releases/download/v${VERSION_NAME}/Daily-Utility-release.apk"
+            "downloadUrl": "https://github.com/${{ github.repository }}/releases/download/v${VERSION_NAME}/Daily-Utility-v${VERSION_NAME}.apk"
           }
           EOF
           ls -lh release-artifacts/
@@ -330,20 +356,53 @@ jobs:
           name: ${{ needs.build-android-release.outputs.artifact_name }}
           path: release-artifacts
 
-      - name: Verify downloaded artifacts
-        run: ls -lh release-artifacts/
+      - name: Verify downloaded artifacts & guard against duplicate release
+        shell: bash
+        env:
+          TAG_NAME: v${{ needs.build-android-release.outputs.version_name }}
+          VERSION_NAME: ${{ needs.build-android-release.outputs.version_name }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          ls -lh release-artifacts/
+          test -s "release-artifacts/Daily-Utility-v${VERSION_NAME}.apk"
+          test -s "release-artifacts/Daily-Utility-v${VERSION_NAME}.aab"
+          REL_STATUS="$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/tags/${TAG_NAME}")"
+          if [ "$REL_STATUS" = "200" ]; then
+            echo "::error::GitHub Release '${TAG_NAME}' already exists. Refusing to overwrite or delete previous releases."
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG_STATUS="$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/git/ref/tags/${TAG_NAME}")"
+            if [ "$TAG_STATUS" = "200" ]; then
+              echo "::error::Git tag '${TAG_NAME}' already exists. Refusing to overwrite an existing tag."
+              exit 1
+            fi
+          fi
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.build-android-release.outputs.version_name }}
           name: Daily Utility v${{ needs.build-android-release.outputs.version_name }}
+          draft: false
+          prerelease: ${{ contains(needs.build-android-release.outputs.version_name, '-') }}
+          make_latest: ${{ contains(needs.build-android-release.outputs.version_name, '-') && 'false' || 'true' }}
           generate_release_notes: true
+          overwrite_files: false
+          fail_on_unmatched_files: true
           files: |
-            release-artifacts/Daily-Utility-release.apk
-            release-artifacts/Daily-Utility-release.apk.sha256
-            release-artifacts/Daily-Utility-release.aab
-            release-artifacts/Daily-Utility-release.aab.sha256
+            release-artifacts/Daily-Utility-v${{ needs.build-android-release.outputs.version_name }}.apk
+            release-artifacts/Daily-Utility-v${{ needs.build-android-release.outputs.version_name }}.apk.sha256
+            release-artifacts/Daily-Utility-v${{ needs.build-android-release.outputs.version_name }}.aab
+            release-artifacts/Daily-Utility-v${{ needs.build-android-release.outputs.version_name }}.aab.sha256
             release-artifacts/version.json
 
   deploy-play-internal:
@@ -379,7 +438,7 @@ jobs:
         with:
           serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: ${{ needs.build-android-release.outputs.app_id }}
-          releaseFiles: release-artifacts/Daily-Utility-release.aab
+          releaseFiles: release-artifacts/Daily-Utility-v${{ needs.build-android-release.outputs.version_name }}.aab
           releaseName: ${{ needs.build-android-release.outputs.version_name }} (${{ needs.build-android-release.outputs.version_code }})
           track: internal
           status: completed
@@ -418,7 +477,7 @@ jobs:
         with:
           serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: ${{ needs.build-android-release.outputs.app_id }}
-          releaseFiles: release-artifacts/Daily-Utility-release.aab
+          releaseFiles: release-artifacts/Daily-Utility-v${{ needs.build-android-release.outputs.version_name }}.aab
           releaseName: ${{ needs.build-android-release.outputs.version_name }} (${{ needs.build-android-release.outputs.version_code }})
           track: production
           status: completed
