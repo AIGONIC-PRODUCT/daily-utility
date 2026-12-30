@@ -19,7 +19,7 @@ export default defineConfig({
   webServer: {
     command: 'npm run preview --workspace=@worker-connect/web -- --host 127.0.0.1 --port 5175 --strictPort',
     url: 'http://127.0.0.1:5175',
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: !process.env.CI || process.env.PW_REUSE_SERVER === 'true',
     timeout: 60_000,
   },
 });

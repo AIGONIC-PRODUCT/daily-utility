@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { MapPin } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, getCurrentCoordinates, reverseGeocodeAddress } from '../../services/api';
@@ -31,6 +31,7 @@ export function ProfileAddresses() {
   const [locating, setLocating] = useState(false);
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const addressEditedDuringGeoRef = useRef(false);
 
   const refresh = async () => {
     setAddresses(await api<SavedAddress[]>('/addresses'));
@@ -82,6 +83,7 @@ export function ProfileAddresses() {
   const useCurrentLocation = async () => {
     setError('');
     setLocating(true);
+    addressEditedDuringGeoRef.current = false;
     try {
       const coords = await getCurrentCoordinates({
         denied: 'Location permission was denied. Allow it in your browser settings or enter the address manually.',
@@ -94,8 +96,12 @@ export function ProfileAddresses() {
       }));
       try {
         const readable = await reverseGeocodeAddress(coords.latitude, coords.longitude);
-        setDraft((current) => ({ ...current, address: readable }));
-        toast.success('Current location and street address captured. Review and save.');
+        if (!addressEditedDuringGeoRef.current) {
+          setDraft((current) => ({ ...current, address: readable }));
+          toast.success('Current location and street address captured. Review and save.');
+        } else {
+          toast.success('GPS pin added. Keeping the street address you entered.');
+        }
       } catch {
         toast.success('GPS pin added. Enter or confirm the street address before saving.');
       }
@@ -157,7 +163,7 @@ export function ProfileAddresses() {
             {fieldErrors.label && <p role="alert" className="form-error field-inline-error">{fieldErrors.label}</p>}
           </div>
           <div>
-            <Input label="Street address and area" required minLength={4} maxLength={1000} value={draft.address} aria-invalid={Boolean(fieldErrors.address)} onChange={(event) => { setDraft({ ...draft, address: event.target.value }); if (fieldErrors.address) setFieldErrors((f) => ({ ...f, address: '' })); }} placeholder="House number, street, area, city" />
+            <Input label="Street address and area" required minLength={4} maxLength={1000} value={draft.address} aria-invalid={Boolean(fieldErrors.address)} onChange={(event) => { if (locating) addressEditedDuringGeoRef.current = true; setDraft({ ...draft, address: event.target.value }); if (fieldErrors.address) setFieldErrors((f) => ({ ...f, address: '' })); }} placeholder="House number, street, area, city" />
             {fieldErrors.address && <p role="alert" className="form-error field-inline-error">{fieldErrors.address}</p>}
           </div>
           <div>

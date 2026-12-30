@@ -53,7 +53,7 @@ services:
       - default
       - db_net
     ports:
-      - "${API_PORT:-8002}:8000"
+      - "${API_PORT:-8001}:8000"
     depends_on:
       redis:
         condition: service_healthy

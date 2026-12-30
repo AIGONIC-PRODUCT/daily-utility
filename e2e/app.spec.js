@@ -1,14 +1,33 @@
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
+async function mockCustomerSession(page) {
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('__pw_seeded_auth')) {
+      localStorage.setItem('worker-connect.access-token', 'test-token');
+      sessionStorage.setItem('__pw_seeded_auth', '1');
+    }
+  });
+  await page.route('**/api/auth/me', async (route) => route.fulfill({ json: {
+    id: 'customer-1',
+    name: 'Test Customer',
+    role: 'customer',
+    email: 'customer@example.test',
+    mobile: '+919876543210',
+  } }));
+}
+
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/services', async (route) => route.fulfill({ json: [
     { id: 1, name: 'Deep Home Cleaning', category: 'Housekeeping', worker_category: 'Housekeeping', description: 'A careful clean for the whole home.', base_price: 49, duration: '2–3 hrs', rating: 4.9, review_count: 312 },
     { id: 2, name: 'Pipe & Faucet Fix', category: 'Plumbing', worker_category: 'Plumbing', description: 'Leak checks and faucet repairs.', base_price: 39, duration: '1–2 hrs', rating: 4.8, review_count: 186 },
   ] }));
   await page.route('**/api/auth/me', async (route) => route.fulfill({ status: 401, json: { detail: 'Not signed in' } }));
+  await page.route('**/api/agent/sessions**', async (route) => route.fulfill({ json: { sessions: [] } }));
+  await page.route('**/api/categories', async (route) => route.fulfill({ json: [] }));
   await page.route('**/api/notifications', async (route) => route.fulfill({ json: [] }));
   await page.route('**/api/addresses', async (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/profile/location', async (route) => route.fulfill({ json: { latitude: 11.0168, longitude: 76.9558, address: 'Coimbatore' } }));
   await page.route('**/api/profile/worker-location', async (route) => route.fulfill({ json: { latitude: null, longitude: null } }));
   await page.route('**/api/agency/workers', async (route) => route.fulfill({ json: [] }));
   await page.route('**/api/bookings/*/review', async (route) => route.fulfill({ json: null }));
@@ -32,6 +51,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('home and services adapt at mobile, tablet and desktop widths', async ({ page }) => {
+  await mockCustomerSession(page);
   await page.context().grantPermissions(['geolocation']);
   await page.context().setGeolocation({ latitude: 11.0168, longitude: 76.9558 });
   for (const width of [360, 768, 1280]) {
@@ -59,6 +79,7 @@ test('home and services adapt at mobile, tablet and desktop widths', async ({ pa
 
 test('desktop service cards respond to pointer movement', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === 'mobile-chromium', 'Pointer tilt is only enabled for fine pointers.');
+  await mockCustomerSession(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto('/services');
   const card = page.locator('.service-card').first();
@@ -75,6 +96,7 @@ test('desktop service cards respond to pointer movement', async ({ page }, testI
 });
 
 test('local provider samples section is removed across home and services', async ({ page }) => {
+  await mockCustomerSession(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   for (const route of ['/', '/services']) {
     await page.goto(route);
@@ -85,6 +107,7 @@ test('local provider samples section is removed across home and services', async
 });
 
 test('service detail opens an accessible booking sheet', async ({ page }) => {
+  await mockCustomerSession(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/service/1');
   await page.getByRole('button', { name: /Book this service/ }).click();
@@ -344,6 +367,7 @@ test('worker earnings CSV includes only paid completed work for the selected per
 });
 
 test('back button returns from a directly opened service to the catalogue', async ({ page }) => {
+  await mockCustomerSession(page);
   await page.goto('/service/1');
   await page.getByRole('button', { name: 'Go back' }).click();
   await expect(page).toHaveURL(/\/services$/);
@@ -351,15 +375,21 @@ test('back button returns from a directly opened service to the catalogue', asyn
 });
 
 test('AI service search ranks matching catalogue services', async ({ page }) => {
-  await page.route('**/api/ai/search', async (route) => route.fulfill({ json: {
-    results: [{ id: 2, name: 'Pipe & Faucet Fix', category: 'Plumbing', description: 'Leak checks and faucet repairs.', base_price: 39, rating: 4.8, review_count: 186 }],
-    summary: 'A plumber can check the leaking kitchen tap.', ai_used: true,
-  } }));
+  await mockCustomerSession(page);
+  let searchedUrl = '';
+  await page.route('**/api/services?q=*', async (route) => {
+    searchedUrl = route.request().url();
+    await route.fulfill({ json: [
+      { id: 2, name: 'Pipe & Faucet Fix', category: 'Plumbing', worker_category: 'Plumbing', description: 'Leak checks and faucet repairs.', base_price: 39, duration: '1–2 hrs', rating: 4.8, review_count: 186 },
+    ] });
+  });
   await page.goto('/services');
   await page.getByLabel('Search all services').fill('fix leaking kitchen tap');
   await page.getByRole('button', { name: 'Search with AI' }).click();
-  await expect(page.getByText('A plumber can check the leaking kitchen tap.')).toBeVisible();
+  await expect(page.getByText('Matching services from the current catalogue.')).toBeVisible();
+  expect(searchedUrl).toContain('q=fix%20leaking%20kitchen%20tap');
   await expect(page.getByRole('button', { name: /Pipe & Faucet Fix/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Deep Home Cleaning/ })).toHaveCount(0);
 });
 
 test('settings language selection applies Tamil and persists across reloads', async ({ page }) => {
@@ -409,7 +439,7 @@ test('support assistant passes the selected language to its API', async ({ page 
     email: 'customer@example.test',
   } }));
   await page.route('**/api/notifications', async (route) => route.fulfill({ json: [] }));
-  await page.route('**/api/ai/chat', async (route) => {
+  await page.route('**/api/agent/chat', async (route) => {
     chatPayload = route.request().postDataJSON();
     await route.fulfill({ json: { reply: 'உதவி பதில்', ai_used: true } });
   });
@@ -424,6 +454,7 @@ test('support assistant passes the selected language to its API', async ({ page 
 });
 
 test('booking sheet submits a scheduled request and confirms it', async ({ page }) => {
+  await mockCustomerSession(page);
   await page.route('**/api/bookings', async (route) => route.request().method() === 'POST'
     ? route.fulfill({ status: 201, json: { id: 'booking-1', status: 'pending' } })
     : route.fulfill({ json: [] }));
@@ -439,6 +470,7 @@ test('booking sheet submits a scheduled request and confirms it', async ({ page 
 });
 
 test('instant booking submits manually entered location without coordinates or scheduled time', async ({ page }) => {
+  await mockCustomerSession(page);
   let bookingPayload;
   await page.route('**/api/bookings', async (route) => {
     if (route.request().method() === 'POST') {
@@ -546,7 +578,8 @@ test('development worker login pre-fills the seeded mobile number and enters the
   await expect(page.getByLabel('Password')).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Forgot password?' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Worker', exact: true }).click();
-  await expect(page.getByLabel('Mobile number')).toHaveValue('+919999999992');
+  await expect(page.getByRole('button', { name: /Selected country: India \+91/ })).toBeVisible();
+  await expect(page.getByLabel('Mobile number')).toHaveValue('9999999992');
   await page.getByRole('button', { name: /Send OTP/ }).click();
   await page.getByLabel('Verification digit 1').fill('123456');
   await page.getByRole('button', { name: /Verify & sign in/ }).click();
@@ -606,6 +639,7 @@ test('administrator authenticates through its dedicated endpoint', async ({ page
 });
 
 test('dark theme persists and reduced motion remains enabled', async ({ page }, testInfo) => {
+  await mockCustomerSession(page);
   await page.goto('/settings');
   await page.getByRole('button', { name: 'Dark', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -624,7 +658,9 @@ test('dark theme persists and reduced motion remains enabled', async ({ page }, 
 });
 
 test('support assistant responds, plays speech, and handles unsupported voice input', async ({ page }) => {
-  await page.route('**/api/ai/chat', (route) => route.fulfill({ json: {
+  await mockCustomerSession(page);
+  await page.route('**/api/bookings', async (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/agent/chat', (route) => route.fulfill({ json: {
     reply: 'Opening your bookings.',
     navigation: { page: 'bookings' },
     workflow: 'worker_connect_support',
@@ -684,6 +720,10 @@ test('notification center loads account events and updates unread state', async 
 test('customers can edit their profile and manage manual and GPS-pinned addresses', async ({ page }, testInfo) => {
   await page.context().grantPermissions(['geolocation']);
   await page.context().setGeolocation({ latitude: 11.0168, longitude: 76.9558 });
+  await page.route('**/nominatim.openstreetmap.org/**', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await route.fulfill({ json: { display_name: 'Gandhipuram, Coimbatore, Tamil Nadu 641001' } });
+  });
   let user = { id: 'customer-1', name: 'Test Customer', email: 'customer@example.test', mobile: '+919876543210', role: 'customer' };
   let addresses = [];
   await page.route('**/api/auth/config', (route) => route.fulfill({ json: { test_logins_enabled: false } }));
@@ -860,6 +900,7 @@ test('workers can toggle availability, accept a request, and cancel before trave
 });
 
 test('services page renders cards directly without intro header, location filter, or filter rows', async ({ page }) => {
+  await mockCustomerSession(page);
   await page.goto('/services');
   await expect(page.getByRole('heading', { name: 'All services' })).toHaveCount(0);
   await expect(page.locator('.service-location-filter')).toHaveCount(0);
@@ -871,6 +912,7 @@ test('services page renders cards directly without intro header, location filter
 test('home remains usable on a throttled 3G connection', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop-chromium', 'The throttled-network check runs once per suite.');
   test.setTimeout(45_000);
+  await mockCustomerSession(page);
   const session = await page.context().newCDPSession(page);
   await session.send('Network.enable');
   await session.send('Network.emulateNetworkConditions', {
@@ -919,7 +961,10 @@ test('agency can manage services and the management screen passes accessibility 
       },
     });
   });
+  await mockCustomerSession(page);
   await page.goto('/');
+  await expect(page.locator('.live-location-copy > small')).toHaveText('YOUR LOCATION');
+  await page.locator('.live-location-bar').click();
   await expect(page.locator('.live-location-copy > small')).toHaveText('LOCATION ACCESS');
   const homepageAccessibility = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
@@ -931,6 +976,8 @@ test('agency can manage services and the management screen passes accessibility 
     .analyze();
   expect(darkHomepageAccessibility.violations).toEqual([]);
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
+  await page.unroute('**/api/auth/me');
+  await page.route('**/api/auth/me', (route) => route.fulfill({ json: adminUser }));
   await page.goto('/admin/login');
   await page.getByLabel('Administrator email').fill('admin@workerconnect.local');
   await page.getByLabel('Password').fill('ChangeMe123!');
@@ -1806,6 +1853,7 @@ test('booking details places Payment and Invoice above Work Documentation, Custo
 });
 
 test('customer homepage removes promotional offers, around-you sections, and services page shows unique images and full translations', async ({ page }, testInfo) => {
+  await mockCustomerSession(page);
   await page.route('**/api/workers/discover', (route) => route.fulfill({
     json: [{ id: 'wrk-1', name: 'Ramesh S.', category: 'Plumbing', location: 'Coimbatore', working_hours: '08:00-20:00', rating: 4.9, review_count: 18, experience_years: 5, is_available: true }],
   }));
@@ -1910,7 +1958,7 @@ test('Help opens redesigned Daily Utility Chatbot with quick options, live DB an
   await page.route('**/api/auth/me', async (route) => route.fulfill({
     json: { id: 'customer-1', name: 'Asha', role: 'customer', mobile: '+919876543210' },
   }));
-  await page.route('**/api/ai/chat', async (route) => {
+  await page.route('**/api/agent/chat', async (route) => {
     const body = route.request().postDataJSON();
     const msg = String(body?.message || '');
     if (/plumbing/i.test(msg)) {
@@ -1961,6 +2009,7 @@ test('Help opens redesigned Daily Utility Chatbot with quick options, live DB an
     });
   });
 
+  await page.route('**/api/bookings', async (route) => route.fulfill({ json: [] }));
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'Detect service from photo' })).toHaveCount(0);
   await expect(page.getByText('AI Photo Issue Detection')).toHaveCount(0);
@@ -1972,18 +2021,17 @@ test('Help opens redesigned Daily Utility Chatbot with quick options, live DB an
   await expect(dialog.getByText('Online')).toBeVisible();
   await expect(dialog.getByText(/Hello! Welcome to Daily Utility\./)).toBeVisible();
   for (const label of [
+    'Create a booking for me',
+    'My Bookings',
     'Find a Service',
-    'Service Categories',
     'Pricing Information',
-    'How to Book',
     'Track My Booking',
     'Payment & Invoice',
-    'Contact Support',
   ]) {
     await expect(dialog.getByRole('button', { name: label })).toBeVisible();
   }
 
-  await dialog.getByRole('button', { name: 'Service Categories' }).click();
+  await dialog.getByRole('button', { name: 'Find a Service' }).click();
   await expect(dialog.getByText(/Which category are you interested in\?/)).toBeVisible();
   await dialog.getByRole('button', { name: 'Plumbing', exact: true }).click();
   await expect(dialog.getByText(/Drainage, Pipe Leakage, Tap & Faucet/)).toBeVisible();
@@ -2011,8 +2059,9 @@ test('Help opens redesigned Daily Utility Chatbot with quick options, live DB an
 });
 
 test('assistant Voice Mode transitions smoothly through center orb states, transcribes, speaks, interrupts, handles permission error, and preserves history', async ({ page }) => {
+  await mockCustomerSession(page);
   let chatCount = 0;
-  await page.route('**/api/ai/chat', async (route) => {
+  await page.route('**/api/agent/chat', async (route) => {
     chatCount += 1;
     const body = route.request().postDataJSON();
     await new Promise((resolve) => setTimeout(resolve, 180));
@@ -2860,7 +2909,7 @@ test('support assistant preserves thread_id across turns and supports pending bo
   await page.route('**/api/categories', async (route) => route.fulfill({ json: [] }));
   await page.route('**/api/campaigns', async (route) => route.fulfill({ json: [] }));
   await page.route('**/api/bookings*', async (route) => route.fulfill({ json: [] }));
-  await page.route('**/api/ai/chat', async (route) => {
+  await page.route('**/api/agent/chat', async (route) => {
     const body = route.request().postDataJSON();
     chatPayloads.push(body);
     if (chatPayloads.length === 1) {
