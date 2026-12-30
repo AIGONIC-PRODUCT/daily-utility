@@ -14,4 +14,15 @@ playwright-report/
 **/.gradle/
 **/build/
 android/.idea/
+android/keystore.properties
+.pytest_cache/
+**/.pytest_cache/
+backups/
+*.sql
+*.zip
+*.jks
+*.keystore
+keystore.txt
+*.pem
+*.key
 *.log
