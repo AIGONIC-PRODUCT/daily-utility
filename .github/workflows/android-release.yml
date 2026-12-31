@@ -63,14 +63,14 @@ jobs:
       - name: Build frontend and sync Capacitor
         shell: bash
         env:
-          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_API_URL: ${{ vars.VITE_API_URL || secrets.VITE_API_URL }}
         run: |
           set -euo pipefail
           VITE_API_URL="${VITE_API_URL%/}"
           case "$VITE_API_URL" in
             https://*/api) ;;
             *)
-              echo "::error::Set the Actions repository variable VITE_API_URL to the public HTTPS backend URL ending in /api."
+              echo "::error::Set VITE_API_URL as a repository Actions variable or secret to the public HTTPS backend URL ending in /api."
               exit 1
               ;;
           esac
