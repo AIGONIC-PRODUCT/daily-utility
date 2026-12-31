@@ -3,7 +3,13 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
+from app.core.dependencies import get_db
+from app.db.session import Base
+from app.endpoint.v1.shared import _seed
 from app.main import app
 from app.schemas import OtpSendRequest, UserLocationUpdate, WorkerLeaveCreate
 
@@ -11,7 +17,31 @@ from app.schemas import OtpSendRequest, UserLocationUpdate, WorkerLeaveCreate
 class ValidationAndLocationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(cls.engine)
+        with Session(cls.engine) as db:
+            _seed(db)
+
+        def override_get_db():
+            with Session(cls.engine) as session:
+                yield session
+
+        cls._prev_override = app.dependency_overrides.get(get_db)
+        app.dependency_overrides[get_db] = override_get_db
         cls.client = TestClient(app)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.client.close()
+        if cls._prev_override is None:
+            app.dependency_overrides.pop(get_db, None)
+        else:
+            app.dependency_overrides[get_db] = cls._prev_override
+        cls.engine.dispose()
 
     def test_e164_phone_validation(self):
         self.assertEqual(OtpSendRequest(mobile="+91 98765-43210", purpose="login").mobile, "+919876543210")

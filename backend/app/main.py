@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -13,7 +14,29 @@ from app.endpoint.v1.shared import _seed
 from app.endpoint.v1.router import api_v1_router
 from app.realtime import booking_sockets
 
-app = FastAPI(title=settings.app_name, version="1.0.0", docs_url="/docs", redoc_url="/redoc")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_production_security()
+    validate_service_auth_config()
+    Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
+    Base.metadata.create_all(bind=engine)
+    migrate_existing_schema()
+    with SessionLocal() as db:
+        _seed(db)
+    await booking_sockets.start_pubsub()
+    try:
+        yield
+    finally:
+        await booking_sockets.stop_pubsub()
+
+
+app = FastAPI(
+    title=settings.app_name,
+    version="1.0.0",
+    docs_url="/docs",
+    redoc_url="/redoc",
+    lifespan=lifespan,
+)
 configure_logfire(app, engine)
 app.add_middleware(ObservabilityMiddleware)
 app.add_middleware(RateLimitMiddleware)
@@ -60,23 +83,6 @@ def validate_service_auth_config() -> None:
         raise RuntimeError(
             "Production startup blocked: configure a strong SERVICE_AUTH_SECRET (>= 32 bytes)."
         )
-
-
-@app.on_event("startup")
-async def startup() -> None:
-    validate_production_security()
-    validate_service_auth_config()
-    Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
-    Base.metadata.create_all(bind=engine)
-    migrate_existing_schema()
-    with SessionLocal() as db:
-        _seed(db)
-    await booking_sockets.start_pubsub()
-
-
-@app.on_event("shutdown")
-async def shutdown() -> None:
-    await booking_sockets.stop_pubsub()
 
 
 @app.exception_handler(Exception)
