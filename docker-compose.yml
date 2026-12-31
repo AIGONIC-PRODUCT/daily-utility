@@ -9,43 +9,12 @@ services:
       - path: ./backend/.env
         required: false
       - path: ./.env
-        required: false
+        required: true
     environment:
       RUNNING_IN_DOCKER: "1"
-      APP_ENV: ${APP_ENV:-development}
-      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Kolkata}
-      JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-this-before-deployment}
-      SERVICE_AUTH_SECRET: ${SERVICE_AUTH_SECRET:-}
       BOW_URL: ${BOW_URL:-http://bow:8002}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       REDIS_ENABLED: ${REDIS_ENABLED:-true}
-      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
-      OTP_DEV_MODE: ${OTP_DEV_MODE:-true}
-      TEST_OTP: ${TEST_OTP:-}
-      TEST_OTP_NUMBERS: ${TEST_OTP_NUMBERS:-}
-      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@workerconnect.local}
-      ADMIN_MOBILE: ${ADMIN_MOBILE:-+919999999999}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-ChangeMe123!}
-      SEED_TEST_ACCOUNTS: ${SEED_TEST_ACCOUNTS:-true}
-      TEST_CUSTOMER_NAME: ${TEST_CUSTOMER_NAME:-Priya Sundaram}
-      TEST_CUSTOMER_EMAIL: ${TEST_CUSTOMER_EMAIL:-customer.test@workerconnect.local}
-      TEST_CUSTOMER_MOBILE: ${TEST_CUSTOMER_MOBILE:-+919999999991}
-      TEST_CUSTOMER_PASSWORD: ${TEST_CUSTOMER_PASSWORD:-CustomerTest123!}
-      TEST_WORKER_NAME: ${TEST_WORKER_NAME:-Ramesh S.}
-      TEST_WORKER_EMAIL: ${TEST_WORKER_EMAIL:-worker.test@workerconnect.local}
-      TEST_WORKER_MOBILE: ${TEST_WORKER_MOBILE:-+919999999992}
-      TEST_WORKER_PASSWORD: ${TEST_WORKER_PASSWORD:-WorkerTest123!}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8080,http://127.0.0.1:8080,http://localhost:8081,http://127.0.0.1:8081}
-      UPLOAD_DIR: /app/uploads
-      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
-      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
-      TWILIO_FROM: ${TWILIO_FROM:-}
-      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
-      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
-      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
-      RAZORPAY_LIVE_PAYMENTS_ENABLED: ${RAZORPAY_LIVE_PAYMENTS_ENABLED:-false}
-      LOGFIRE_TOKEN: ${LOGFIRE_TOKEN:-}
-      LOGFIRE_SERVICE_NAME: ${LOGFIRE_SERVICE_NAME:-Aigonic-backend}
     networks:
       - default
       - db_net
@@ -87,12 +56,9 @@ services:
       - path: ./backend/.env
         required: false
       - path: ./.env
-        required: false
+        required: true
     environment:
       RUNNING_IN_DOCKER: "1"
-      APP_ENV: ${APP_ENV:-development}
-      JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-this-before-deployment}
-      SERVICE_AUTH_SECRET: ${SERVICE_AUTH_SECRET:-}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       REDIS_ENABLED: ${REDIS_ENABLED:-true}
     depends_on:
@@ -112,19 +78,14 @@ services:
       - path: ./mcp/.env
         required: false
       - path: ./.env
-        required: false
+        required: true
     environment:
-      APP_ENV: ${APP_ENV:-development}
       MCP_HOST: "0.0.0.0"
       MCP_PORT: "8001"
       MCP_PATH: "/mcp"
+      # Clear the standalone localhost DSN so MCP uses shared POSTGRES_* values.
+      DATABASE_URL: ""
       BACKEND_URL: http://api:8000
-      JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-this-before-deployment}
-      SERVICE_AUTH_SECRET: ${SERVICE_AUTH_SECRET:-}
-      JWT_ISSUER: ${JWT_ISSUER:-aigonic-backend}
-      API_JWT_AUDIENCE: ${API_JWT_AUDIENCE:-aigonic-api}
-      MCP_JWT_AUDIENCE: ${MCP_JWT_AUDIENCE:-aigonic-mcp}
-      LOGFIRE_TOKEN: ${LOGFIRE_TOKEN:-}
     depends_on:
       api:
         condition: service_healthy
@@ -146,25 +107,14 @@ services:
       - path: ./bow/.env
         required: false
       - path: ./.env
-        required: false
+        required: true
     environment:
-      APP_ENV: ${APP_ENV:-development}
       HOST: "0.0.0.0"
       PORT: "8002"
+      # Clear the standalone localhost DSN so BOW uses shared POSTGRES_* values.
+      DATABASE_URL: ""
       BACKEND_URL: http://api:8000
       MCP_SERVER_URL: http://mcp:8001/mcp
-      JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-this-before-deployment}
-      SERVICE_AUTH_SECRET: ${SERVICE_AUTH_SECRET:-}
-      JWT_ISSUER: ${JWT_ISSUER:-aigonic-backend}
-      JWT_AUDIENCE: ${API_JWT_AUDIENCE:-aigonic-api}
-      MCP_JWT_AUDIENCE: ${MCP_JWT_AUDIENCE:-aigonic-mcp}
-      BOW_JWT_AUDIENCE: ${BOW_JWT_AUDIENCE:-aigonic-bow}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
-      LOGFIRE_TOKEN: ${LOGFIRE_TOKEN:-}
-      LANGCHAIN_TRACING_V2: ${LANGCHAIN_TRACING_V2:-false}
-      LANGCHAIN_API_KEY: ${LANGCHAIN_API_KEY:-}
-      LANGCHAIN_PROJECT: ${LANGCHAIN_PROJECT:-bow}
     depends_on:
       api:
         condition: service_healthy
@@ -179,21 +129,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
-
-  web:
-    build:
-      context: .
-      dockerfile: ./frontend/Dockerfile
-      args:
-        VITE_API_URL: ${VITE_API_URL:-/api}
-    restart: unless-stopped
-    ports:
-      - "${WEB_PORT:-8081}:80"
-    depends_on:
-      api:
-        condition: service_healthy
-    networks:
-      - default
 
 networks:
   default:

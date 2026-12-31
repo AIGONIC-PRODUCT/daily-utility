@@ -1,223 +1,83 @@
-name: Android Release & Update Pipeline
+name: Android APK Release
 
 on:
   push:
     branches:
       - main
       - master
-    tags:
-      - "v*"
-  workflow_dispatch:
-    inputs:
-      version_name:
-        description: "Semantic version name (e.g. 1.0.1). Leave blank to auto-derive."
-        required: false
-        default: ""
-      version_code:
-        description: "Optional positive integer versionCode override (defaults to github.run_number)"
-        required: false
-        default: ""
-      api_url:
-        description: "Optional VITE_API_URL override (must be HTTPS and end with /api)"
-        required: false
-        default: ""
-      publish_release:
-        description: "Publish GitHub Release with Daily-Utility-v<version>.apk, .aab, checksums & version.json"
-        type: boolean
-        required: false
-        default: false
-      deploy_target:
-        description: "Google Play deployment target (defaults to internal)"
-        type: choice
-        required: false
-        default: internal
-        options:
-          - internal
-          - none
-          - production
-      confirm_production:
-        description: "Required only for production: type DEPLOY_PRODUCTION"
-        required: false
-        default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  build-android-release:
+  android-apk:
+    name: Build and release Android APK
     runs-on: ubuntu-latest
-    outputs:
-      version_name: ${{ steps.meta.outputs.version_name }}
-      version_code: ${{ steps.meta.outputs.version_code }}
-      app_id: ${{ steps.meta.outputs.app_id }}
-      artifact_name: ${{ steps.meta.outputs.artifact_name }}
     steps:
-      - uses: actions/checkout@v7
+      - name: Check out source
+        uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
 
-      - uses: actions/setup-java@v6
+      - name: Set up Java
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
           cache: gradle
 
-      - name: Configure Android SDK & accept licenses
+      - name: Configure Android SDK
         shell: bash
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)"
           set +o pipefail
           yes | "$SDKMANAGER" --licenses >/dev/null
 
-      - name: Install dependencies
+      - name: Set release version
+        id: version
+        shell: bash
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          VERSION_NAME="1.0.${RUN_NUMBER}"
+          VERSION_CODE="${RUN_NUMBER}"
+          if [ "$VERSION_CODE" -gt 2100000000 ]; then
+            echo "::error::Android versionCode exceeds the supported maximum."
+            exit 1
+          fi
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Building Daily Utility v${VERSION_NAME} (versionCode ${VERSION_CODE})."
+
+      - name: Install JavaScript dependencies
         run: npm ci
 
-      - name: Validate Android configuration & version metadata
-        id: meta
+      - name: Build frontend and sync Capacitor
         shell: bash
         env:
-          INPUT_VERSION_NAME: ${{ inputs.version_name }}
-          INPUT_VERSION_CODE: ${{ inputs.version_code }}
-          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
-          RUN_NUMBER: ${{ github.run_number }}
-          GH_TOKEN: ${{ github.token }}
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
         run: |
           set -euo pipefail
-          EXPECTED_APP_ID="aigonicai.com"
-
-          if ! grep -q "appId: '${EXPECTED_APP_ID}'" capacitor.config.ts; then
-            echo "::error::capacitor.config.ts appId does not match expected '${EXPECTED_APP_ID}'."
-            exit 1
-          fi
-          if ! grep -q "applicationId \"${EXPECTED_APP_ID}\"" android/app/build.gradle; then
-            echo "::error::android/app/build.gradle applicationId does not match expected '${EXPECTED_APP_ID}'."
-            exit 1
-          fi
-
-          VERSION_NAME="${INPUT_VERSION_NAME:-}"
-          if [ -z "$VERSION_NAME" ]; then
-            if [[ "$REF_NAME" == v* ]]; then
-              VERSION_NAME="${REF_NAME#v}"
-            else
-              VERSION_NAME="1.0.${RUN_NUMBER}"
-            fi
-          fi
-          if ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$'; then
-            echo "::error::Invalid VERSION_NAME '$VERSION_NAME'. Expected semantic version (e.g. 1.0.0, 1.0.1, 1.1.0, 2.0.0)."
-            exit 1
-          fi
-
-          VERSION_CODE="${INPUT_VERSION_CODE:-$RUN_NUMBER}"
-          if ! printf '%s' "$VERSION_CODE" | grep -Eq '^[1-9][0-9]*$'; then
-            echo "::error::Invalid VERSION_CODE '$VERSION_CODE'. Must be a positive integer."
-            exit 1
-          fi
-          if [ "$VERSION_CODE" -gt 2100000000 ]; then
-            echo "::error::VERSION_CODE '$VERSION_CODE' exceeds Android maximum (2100000000)."
-            exit 1
-          fi
-
-          # Duplicate-tag / duplicate-release guard (fail fast before building).
-          TAG_NAME="v${VERSION_NAME}"
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUBLISH_RELEASE" = "true" ]; then
-            TAG_STATUS="$(curl -s -o /dev/null -w "%{http_code}" \
-              -H "Authorization: Bearer ${GH_TOKEN}" \
-              -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/${{ github.repository }}/git/ref/tags/${TAG_NAME}")"
-            if [ "$TAG_STATUS" = "200" ]; then
-              echo "::error::Git tag '${TAG_NAME}' already exists. Refusing to overwrite an existing version; choose a new semantic version."
-              exit 1
-            fi
-          fi
-          if [[ "${{ github.ref }}" == refs/tags/v* ]] || { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUBLISH_RELEASE" = "true" ]; }; then
-            REL_STATUS="$(curl -s -o /dev/null -w "%{http_code}" \
-              -H "Authorization: Bearer ${GH_TOKEN}" \
-              -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/${{ github.repository }}/releases/tags/${TAG_NAME}")"
-            if [ "$REL_STATUS" = "200" ]; then
-              echo "::error::GitHub Release '${TAG_NAME}' already exists. Refusing to overwrite or delete an existing release."
-              exit 1
-            fi
-          fi
-
-          ARTIFACT_NAME="Daily-Utility-android-v${VERSION_NAME}"
-          echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
-          echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
-          echo "APP_ID=${EXPECTED_APP_ID}" >> "$GITHUB_ENV"
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          echo "app_id=${EXPECTED_APP_ID}" >> "$GITHUB_OUTPUT"
-          echo "artifact_name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Validated config: appId=${EXPECTED_APP_ID}, tag=${TAG_NAME}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}"
-
-      - name: Run frontend TypeScript check
-        run: npm run typecheck --workspace=@worker-connect/web
-
-      - name: Build web bundle & sync Capacitor Android
-        shell: bash
-        env:
-          INPUT_API_URL: ${{ inputs.api_url }}
-          VAR_API_URL: ${{ vars.VITE_API_URL }}
-          SECRET_API_URL: ${{ secrets.VITE_API_URL }}
-        run: |
-          set -euo pipefail
-          trim() {
-            printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
-          }
-
-          INPUT_CLEAN="$(trim "${INPUT_API_URL:-}")"
-          VAR_CLEAN="$(trim "${VAR_API_URL:-}")"
-          SECRET_CLEAN="$(trim "${SECRET_API_URL:-}")"
-
-          echo "VITE_API_URL configured check: input=$([ -n "$INPUT_CLEAN" ] && echo yes || echo no), repo_variable=$([ -n "$VAR_CLEAN" ] && echo yes || echo no), repo_secret=$([ -n "$SECRET_CLEAN" ] && echo yes || echo no)"
-
-          if [ -n "$INPUT_CLEAN" ]; then
-            VITE_API_URL="$INPUT_CLEAN"
-            SOURCE_NAME="workflow_dispatch input api_url"
-          elif [ -n "$VAR_CLEAN" ]; then
-            VITE_API_URL="$VAR_CLEAN"
-            SOURCE_NAME="repository variable VITE_API_URL"
-          elif [ -n "$SECRET_CLEAN" ]; then
-            VITE_API_URL="$SECRET_CLEAN"
-            SOURCE_NAME="repository secret VITE_API_URL"
-          else
-            echo "::error::Missing VITE_API_URL. Configure it at Repository Settings -> Secrets and variables -> Actions -> Variables (or Secrets) as https://<your-production-backend-domain>/api, or provide api_url when manually starting this workflow. Note: environment-scoped secrets/variables are not read by this job."
-            exit 1
-          fi
-
           VITE_API_URL="${VITE_API_URL%/}"
           case "$VITE_API_URL" in
             https://*/api) ;;
             *)
-              echo "::error::Invalid VITE_API_URL from $SOURCE_NAME. It must be a public HTTPS backend URL ending in /api (for example: https://<your-production-backend-domain>/api)."
+              echo "::error::Set the Actions repository variable VITE_API_URL to the public HTTPS backend URL ending in /api."
               exit 1
               ;;
           esac
-
-          HOST_PART="${VITE_API_URL#https://}"
-          HOST_PART="${HOST_PART%%/*}"
-          HOST_ONLY="${HOST_PART%%:*}"
-          case "$HOST_ONLY" in
-            ""|localhost|127.*|0.0.0.0|10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|*example.com|*"<"*|*">"*)
-              echo "::error::VITE_API_URL from $SOURCE_NAME must point to a real public production backend host (localhost, private IPs, and placeholder domains are not allowed in Android release builds)."
-              exit 1
-              ;;
-          esac
-
-          unset INPUT_API_URL VAR_API_URL SECRET_API_URL INPUT_CLEAN VAR_CLEAN SECRET_CLEAN HOST_PART HOST_ONLY
           export VITE_API_URL
-          echo "VITE_API_URL validated using $SOURCE_NAME."
           npm run android:sync
 
-      - name: Prepare Android release keystore
+      - name: Prepare Android release signing key
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -226,27 +86,22 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          MISSING=""
-          [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] && MISSING="$MISSING ANDROID_KEYSTORE_BASE64"
-          [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] && MISSING="$MISSING ANDROID_KEYSTORE_PASSWORD"
-          [ -z "${ANDROID_KEY_ALIAS:-}" ] && MISSING="$MISSING ANDROID_KEY_ALIAS"
-          [ -z "${ANDROID_KEY_PASSWORD:-}" ] && MISSING="$MISSING ANDROID_KEY_PASSWORD"
-          if [ -n "$MISSING" ]; then
-            echo "::error::Missing required Android signing secrets:$MISSING"
-            exit 1
-          fi
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing required Actions secret: $name"
+              exit 1
+            fi
+          done
           umask 077
           mkdir -p android/keystore
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > android/keystore/release.jks
-          if [ ! -s android/keystore/release.jks ]; then
-            echo "::error::Decoded Android keystore file is empty. Verify ANDROID_KEYSTORE_BASE64."
-            exit 1
-          fi
-          echo "Android release keystore prepared securely."
+          test -s android/keystore/release.jks
 
-      - name: Build signed, minified & resource-shrunk release APK and AAB
+      - name: Build signed release APK
         shell: bash
         env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
           ANDROID_KEYSTORE_PATH: keystore/release.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -255,337 +110,79 @@ jobs:
           set -euo pipefail
           chmod +x android/gradlew
           cd android
-          ./gradlew assembleRelease bundleRelease --no-daemon -PVERSION_CODE="$VERSION_CODE" -PVERSION_NAME="$VERSION_NAME"
+          ./gradlew assembleRelease --no-daemon -PVERSION_CODE="$VERSION_CODE" -PVERSION_NAME="$VERSION_NAME"
 
-      - name: Validate APK & AAB signatures, certificate match, metadata, and generate checksums
+      - name: Verify APK and prepare release files
         shell: bash
         env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           set -euo pipefail
-          mkdir -p release-artifacts
           APK_IN="android/app/build/outputs/apk/release/app-release.apk"
-          AAB_IN="android/app/build/outputs/bundle/release/app-release.aab"
           KEYSTORE_FILE="android/keystore/release.jks"
-
-          if [ ! -f "$APK_IN" ]; then
-            echo "::error::Signed release APK not found at $APK_IN (refusing to fall back to unsigned artifact)."
-            exit 1
-          fi
-          if [ ! -f "$AAB_IN" ]; then
-            echo "::error::Release AAB not found at $AAB_IN."
-            exit 1
-          fi
-          if [ ! -s "$KEYSTORE_FILE" ]; then
-            echo "::error::Release keystore file missing during verification."
-            exit 1
-          fi
-
           APK_OUT="release-artifacts/Daily-Utility-v${VERSION_NAME}.apk"
-          AAB_OUT="release-artifacts/Daily-Utility-v${VERSION_NAME}.aab"
+          mkdir -p release-artifacts
+          test -s "$APK_IN"
           cp "$APK_IN" "$APK_OUT"
-          cp "$AAB_IN" "$AAB_OUT"
 
-          KEYTOOL_LOG="/tmp/keytool-cert.log"
-          APKSIGNER_LOG="/tmp/apksigner.log"
-          AAPT2_LOG="/tmp/aapt2.log"
-          JARSIGNER_LOG="/tmp/jarsigner.log"
-          AAB_CERT_LOG="/tmp/aab-cert.log"
-
-          # 1. Read expected upload certificate SHA-256 fingerprint from the existing keystore (no password on CLI).
-          set +e
-          keytool -J-Duser.language=en -list -v -keystore "$KEYSTORE_FILE" -alias "$ANDROID_KEY_ALIAS" -storepass:env ANDROID_KEYSTORE_PASSWORD > "$KEYTOOL_LOG" 2>&1
-          KT_EXIT=$?
-          set -e
-          if [ "$KT_EXIT" -ne 0 ]; then
-            KT_SUMMARY="$(head -n 3 "$KEYTOOL_LOG" | tr '\n' ' ' | cut -c1-300)"
-            echo "::error::keytool failed to inspect release keystore (exit=${KT_EXIT}): ${KT_SUMMARY}"
-            exit 1
-          fi
-          EXPECTED_CERT_SHA256="$(awk '/SHA-?256:/ {gsub(/.*SHA-?256:[[:space:]]*/, ""); gsub(/:/, ""); print tolower($1); exit}' "$KEYTOOL_LOG")"
-          if ! grep -Eq '^[0-9a-f]{64}$' <<< "$EXPECTED_CERT_SHA256"; then
-            KT_HEAD="$(grep -i 'fingerprint\|SHA\|Owner\|Alias' "$KEYTOOL_LOG" | head -n 5 | tr '\n' ' ' | cut -c1-300 || true)"
-            echo "::error::Could not extract valid SHA-256 fingerprint from release keystore: ${KT_HEAD}"
-            exit 1
-          fi
-          if grep -qi "CN=Android Debug" "$KEYTOOL_LOG"; then
-            echo "::error::Release keystore contains a debug certificate! Aborting."
-            exit 1
-          fi
-
-          # 2. Verify APK signature via apksigner (output captured to file to prevent SIGPIPE).
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
-          if ! "$APKSIGNER" verify --verbose --print-certs "$APK_OUT" > "$APKSIGNER_LOG" 2>&1; then
-            AS_SUMMARY="$(tail -n 5 "$APKSIGNER_LOG" | tr '\n' ' ' | cut -c1-300)"
-            echo "::error::apksigner verification failed for $(basename "$APK_OUT"): ${AS_SUMMARY}"
-            cat "$APKSIGNER_LOG"
-            exit 1
-          fi
-          cat "$APKSIGNER_LOG"
-          if grep -qi "CN=Android Debug" "$APKSIGNER_LOG"; then
-            echo "::error::Release APK is signed with a debug certificate! Aborting."
-            exit 1
-          fi
-          APK_CERT_SHA256="$(awk 'BEGIN{IGNORECASE=1} /certificate sha-?256 digest:/ {sub(/^.*digest:[[:space:]]*/, ""); gsub(/[^0-9A-Fa-f]/, ""); print tolower($0); exit}' "$APKSIGNER_LOG")"
-          if ! grep -Eq '^[0-9a-f]{64}$' <<< "$APK_CERT_SHA256"; then
-            AS_DIGEST_LINES="$(grep -iE 'signer|sha-?256|digest' "$APKSIGNER_LOG" | head -n 5 | tr '\n' ' ' | cut -c1-300 || true)"
-            echo "::error::Could not extract SHA-256 signing certificate fingerprint from APK: ${AS_DIGEST_LINES}"
-            exit 1
-          fi
-
-          # 3. Verify APK package ID, versionCode, and versionName via aapt2 (file-based).
           AAPT2="$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)"
-          if ! "$AAPT2" dump badging "$APK_OUT" > "$AAPT2_LOG" 2>&1; then
-            echo "::error::aapt2 dump badging failed for $(basename "$APK_OUT")."
-            tail -n 10 "$AAPT2_LOG"
+          "$APKSIGNER" verify --verbose --print-certs "$APK_OUT" > /tmp/apksigner.log 2>&1
+          if grep -qi "CN=Android Debug" /tmp/apksigner.log; then
+            echo "::error::Release APK uses the Android debug certificate."
             exit 1
           fi
-          PKG_LINE="$(awk '/^package:/ {print; exit}' "$AAPT2_LOG")"
-          echo "$PKG_LINE"
-          if ! grep -q "name='${APP_ID}'" <<< "$PKG_LINE"; then
-            echo "::error::APK package ID does not match expected '${APP_ID}'."
+          keytool -J-Duser.language=en -list -v -keystore "$KEYSTORE_FILE" -alias "$ANDROID_KEY_ALIAS" -storepass:env ANDROID_KEYSTORE_PASSWORD > /tmp/keytool.log 2>&1
+          EXPECTED_CERT="$(awk '/SHA-?256:/ {gsub(/.*SHA-?256:[[:space:]]*/, ""); gsub(/:/, ""); print tolower($1); exit}' /tmp/keytool.log)"
+          APK_CERT="$(awk 'BEGIN{IGNORECASE=1} /certificate sha-?256 digest:/ {sub(/^.*digest:[[:space:]]*/, ""); gsub(/[^0-9A-Fa-f]/, ""); print tolower($0); exit}' /tmp/apksigner.log)"
+          if [ -z "$EXPECTED_CERT" ] || [ "$EXPECTED_CERT" != "$APK_CERT" ]; then
+            echo "::error::APK signing certificate does not match the configured release keystore."
             exit 1
           fi
-          if ! grep -q "versionCode='${VERSION_CODE}'" <<< "$PKG_LINE"; then
-            echo "::error::APK versionCode does not match expected '${VERSION_CODE}'."
-            exit 1
-          fi
-          if ! grep -q "versionName='${VERSION_NAME}'" <<< "$PKG_LINE"; then
-            echo "::error::APK versionName does not match expected '${VERSION_NAME}'."
-            exit 1
-          fi
-
-          # 4. Verify AAB signature via jarsigner into temp log file (no pipe -> zero Broken pipe / SIGPIPE).
-          set +e
-          jarsigner -J-Duser.language=en -verify -strict "$AAB_OUT" > "$JARSIGNER_LOG" 2>&1
-          JS_EXIT=$?
-          set -e
-          echo "jarsigner exit code: ${JS_EXIT}"
-          tail -n 20 "$JARSIGNER_LOG"
-
-          if ! grep -qi "jar verified" "$JARSIGNER_LOG"; then
-            JS_SUMMARY="$(tail -n 5 "$JARSIGNER_LOG" | tr '\n' ' ' | cut -c1-400)"
-            echo "::error::Release AAB signature verification failed (exit=${JS_EXIT}): ${JS_SUMMARY}"
-            exit 1
-          fi
-          if grep -qiE "jar is unsigned|SecurityException|invalid signature|digest mismatch|cannot verify|has expired" "$JARSIGNER_LOG"; then
-            JS_SUMMARY="$(grep -iE "jar is unsigned|SecurityException|invalid signature|digest mismatch|cannot verify|has expired" "$JARSIGNER_LOG" | head -n 5 | tr '\n' ' ' | cut -c1-400)"
-            echo "::error::Release AAB has fatal signature error (exit=${JS_EXIT}): ${JS_SUMMARY}"
-            exit 1
-          fi
-          if [ "$JS_EXIT" -ne 0 ]; then
-            WARN_LINES="$(grep -iE 'warning|not signed in JarInputStream|self-signed' "$JARSIGNER_LOG" | head -n 5 | tr '\n' ' ' | cut -c1-400 || true)"
-            if [ -z "$WARN_LINES" ]; then
-              echo "::error::jarsigner exited with unexpected status ${JS_EXIT}."
-              exit 1
-            fi
-            echo "::warning::jarsigner verified AAB with informational status (exit=${JS_EXIT}): ${WARN_LINES}"
-          fi
-
-          # 5. Extract and verify AAB signing certificate SHA-256 fingerprint via keytool (file-based).
-          set +e
-          keytool -J-Duser.language=en -printcert -jarfile "$AAB_OUT" > "$AAB_CERT_LOG" 2>&1
-          KC_EXIT=$?
-          set -e
-          if [ "$KC_EXIT" -ne 0 ]; then
-            KC_SUMMARY="$(head -n 3 "$AAB_CERT_LOG" | tr '\n' ' ' | cut -c1-300)"
-            echo "::error::keytool failed to read signing certificate from $(basename "$AAB_OUT") (exit=${KC_EXIT}): ${KC_SUMMARY}"
-            exit 1
-          fi
-          cat "$AAB_CERT_LOG"
-          if grep -qi "CN=Android Debug" "$AAB_CERT_LOG"; then
-            echo "::error::Release AAB is signed with a debug certificate! Aborting."
-            exit 1
-          fi
-          AAB_CERT_SHA256="$(awk '/SHA-?256:/ {gsub(/.*SHA-?256:[[:space:]]*/, ""); gsub(/:/, ""); print tolower($1); exit}' "$AAB_CERT_LOG")"
-          if ! grep -Eq '^[0-9a-f]{64}$' <<< "$AAB_CERT_SHA256"; then
-            echo "::error::Could not extract SHA-256 signing certificate fingerprint from AAB."
-            exit 1
-          fi
-
-          # 6. Confirm Keystore, APK, and AAB share the exact same upload certificate fingerprint.
-          echo "Signing cert SHA-256 (keystore): ${EXPECTED_CERT_SHA256}"
-          echo "Signing cert SHA-256 (APK):      ${APK_CERT_SHA256}"
-          echo "Signing cert SHA-256 (AAB):      ${AAB_CERT_SHA256}"
-          if [ "$APK_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
-            echo "::error::APK signing certificate fingerprint does not match the release keystore!"
-            exit 1
-          fi
-          if [ "$AAB_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
-            echo "::error::AAB signing certificate fingerprint does not match the release keystore!"
-            exit 1
-          fi
-          echo "::notice::Verified APK, AAB, and keystore match SHA-256 ${EXPECTED_CERT_SHA256} (appId=${APP_ID}, version=${VERSION_NAME}, code=${VERSION_CODE}, jarsigner_exit=${JS_EXIT})."
+          "$AAPT2" dump badging "$APK_OUT" > /tmp/aapt2.log
+          PKG_LINE="$(awk '/^package:/ {print; exit}' /tmp/aapt2.log)"
+          grep -q "name='aigonicai.com'" <<< "$PKG_LINE"
+          grep -q "versionCode='${VERSION_CODE}'" <<< "$PKG_LINE"
+          grep -q "versionName='${VERSION_NAME}'" <<< "$PKG_LINE"
 
           APK_SHA256="$(sha256sum "$APK_OUT" | awk '{print $1}')"
-          AAB_SHA256="$(sha256sum "$AAB_OUT" | awk '{print $1}')"
           printf '%s  %s\n' "$APK_SHA256" "$(basename "$APK_OUT")" > "${APK_OUT}.sha256"
-          printf '%s  %s\n' "$AAB_SHA256" "$(basename "$AAB_OUT")" > "${AAB_OUT}.sha256"
-
           cat > release-artifacts/version.json <<EOF
           {
-            "appId": "${APP_ID}",
-            "versionCode": ${VERSION_CODE},
+            "appId": "aigonicai.com",
             "versionName": "${VERSION_NAME}",
-            "signed": true,
-            "signingCertSha256": "${EXPECTED_CERT_SHA256}",
-            "apkFile": "Daily-Utility-v${VERSION_NAME}.apk",
-            "sha256": "${APK_SHA256}",
-            "aabFile": "Daily-Utility-v${VERSION_NAME}.aab",
-            "aabSha256": "${AAB_SHA256}",
-            "downloadUrl": "https://github.com/${{ github.repository }}/releases/download/v${VERSION_NAME}/Daily-Utility-v${VERSION_NAME}.apk"
+            "versionCode": ${VERSION_CODE},
+            "apkFile": "$(basename "$APK_OUT")",
+            "sha256": "${APK_SHA256}"
           }
           EOF
-          ls -lh release-artifacts/
 
-      - name: Clean up temporary keystore & verification logs
+      - name: Remove temporary signing material
         if: always()
-        run: rm -rf android/keystore /tmp/keytool-cert.log /tmp/apksigner.log /tmp/aapt2.log /tmp/jarsigner.log /tmp/aab-cert.log
+        run: rm -rf android/keystore /tmp/apksigner.log /tmp/keytool.log /tmp/aapt2.log
 
-      - name: Upload signed APK & AAB artifacts
+      - name: Upload APK to workflow artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.meta.outputs.artifact_name }}
+          name: Daily-Utility-android-v${{ steps.version.outputs.version_name }}
           path: release-artifacts/*
           retention-days: 30
           if-no-files-found: error
 
-  publish-github-release:
-    needs: build-android-release
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download signed release artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ needs.build-android-release.outputs.artifact_name }}
-          path: release-artifacts
-
-      - name: Verify downloaded artifacts & guard against duplicate release
-        shell: bash
-        env:
-          TAG_NAME: v${{ needs.build-android-release.outputs.version_name }}
-          VERSION_NAME: ${{ needs.build-android-release.outputs.version_name }}
-          GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          ls -lh release-artifacts/
-          test -s "release-artifacts/Daily-Utility-v${VERSION_NAME}.apk"
-          test -s "release-artifacts/Daily-Utility-v${VERSION_NAME}.aab"
-          REL_STATUS="$(curl -s -o /dev/null -w "%{http_code}" \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${{ github.repository }}/releases/tags/${TAG_NAME}")"
-          if [ "$REL_STATUS" = "200" ]; then
-            echo "::error::GitHub Release '${TAG_NAME}' already exists. Refusing to overwrite or delete previous releases."
-            exit 1
-          fi
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            TAG_STATUS="$(curl -s -o /dev/null -w "%{http_code}" \
-              -H "Authorization: Bearer ${GH_TOKEN}" \
-              -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/${{ github.repository }}/git/ref/tags/${TAG_NAME}")"
-            if [ "$TAG_STATUS" = "200" ]; then
-              echo "::error::Git tag '${TAG_NAME}' already exists. Refusing to overwrite an existing tag."
-              exit 1
-            fi
-          fi
-
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v${{ needs.build-android-release.outputs.version_name }}
-          name: Daily Utility v${{ needs.build-android-release.outputs.version_name }}
-          draft: false
-          prerelease: ${{ contains(needs.build-android-release.outputs.version_name, '-') }}
-          make_latest: ${{ contains(needs.build-android-release.outputs.version_name, '-') && 'false' || 'true' }}
+          tag_name: v${{ steps.version.outputs.version_name }}
+          name: Daily Utility v${{ steps.version.outputs.version_name }}
+          target_commitish: ${{ github.sha }}
           generate_release_notes: true
+          make_latest: true
           overwrite_files: false
           fail_on_unmatched_files: true
           files: |
-            release-artifacts/Daily-Utility-v${{ needs.build-android-release.outputs.version_name }}.apk
-            release-artifacts/Daily-Utility-v${{ needs.build-android-release.outputs.version_name }}.apk.sha256
-            release-artifacts/Daily-Utility-v${{ needs.build-android-release.outputs.version_name }}.aab
-            release-artifacts/Daily-Utility-v${{ needs.build-android-release.outputs.version_name }}.aab.sha256
+            release-artifacts/Daily-Utility-v${{ steps.version.outputs.version_name }}.apk
+            release-artifacts/Daily-Utility-v${{ steps.version.outputs.version_name }}.apk.sha256
             release-artifacts/version.json
-
-  deploy-play-internal:
-    needs: build-android-release
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.deploy_target == 'internal')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Check Google Play service account secret
-        id: check
-        shell: bash
-        env:
-          PLAY_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-        run: |
-          if [ -z "${PLAY_JSON:-}" ]; then
-            echo "::notice::GOOGLE_PLAY_SERVICE_ACCOUNT_JSON is not configured. Skipping Internal Testing upload; see GOOGLE_PLAY_DEPLOYMENT_GUIDE.md to enable it."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Download signed release artifacts
-        if: steps.check.outputs.ready == 'true'
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ needs.build-android-release.outputs.artifact_name }}
-          path: release-artifacts
-
-      - name: Upload AAB to Google Play Internal Testing
-        if: steps.check.outputs.ready == 'true'
-        uses: r0adkll/upload-google-play@v1
-        with:
-          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: ${{ needs.build-android-release.outputs.app_id }}
-          releaseFiles: release-artifacts/Daily-Utility-v${{ needs.build-android-release.outputs.version_name }}.aab
-          releaseName: ${{ needs.build-android-release.outputs.version_name }} (${{ needs.build-android-release.outputs.version_code }})
-          track: internal
-          status: completed
-
-  deploy-play-production:
-    needs: build-android-release
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy_target == 'production'
-    runs-on: ubuntu-latest
-    environment: production
-    permissions:
-      contents: read
-    steps:
-      - name: Validate explicit confirmation & Google Play secret
-        shell: bash
-        env:
-          CONFIRM: ${{ inputs.confirm_production }}
-          PLAY_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-        run: |
-          if [ "$CONFIRM" != "DEPLOY_PRODUCTION" ]; then
-            echo "::error::Production deployment blocked: confirm_production must equal DEPLOY_PRODUCTION."
-            exit 1
-          fi
-          if [ -z "${PLAY_JSON:-}" ]; then
-            echo "::error::Missing required secret GOOGLE_PLAY_SERVICE_ACCOUNT_JSON. See GOOGLE_PLAY_DEPLOYMENT_GUIDE.md."
-            exit 1
-          fi
-
-      - name: Download signed release artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ needs.build-android-release.outputs.artifact_name }}
-          path: release-artifacts
-
-      - name: Upload AAB to Google Play Production
-        uses: r0adkll/upload-google-play@v1
-        with:
-          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: ${{ needs.build-android-release.outputs.app_id }}
-          releaseFiles: release-artifacts/Daily-Utility-v${{ needs.build-android-release.outputs.version_name }}.aab
-          releaseName: ${{ needs.build-android-release.outputs.version_name }} (${{ needs.build-android-release.outputs.version_code }})
-          track: production
-          status: completed
