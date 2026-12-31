@@ -154,3 +154,15 @@ class ConversationTablesAndGatewayTests(unittest.TestCase):
         self.assertEqual(r_msgs.json()["messages"][0]["content"], "hi")
         self.assertEqual(r_metrics.status_code, 200)
         self.assertEqual(r_metrics.json()["executions"], 1)
+
+        with patch(
+            "app.endpoint.v1.agent.router._proxy_bow_http",
+            AsyncMock(return_value={"thread_id": "thr-1", "status": "completed", "reply": "Hello!", "turn_persisted": True}),
+        ):
+            r_persisted = self.client.post(
+                "/api/agent/chat",
+                headers=headers,
+                json={"thread_id": "thr-1", "message": "hello again"},
+            )
+        self.assertEqual(r_persisted.status_code, 200)
+        self.assertEqual(len(self.db.scalars(select(ConversationMessage)).all()), 1)

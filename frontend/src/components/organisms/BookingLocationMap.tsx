@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { MapPin } from 'lucide-react';
-import { API_URL, getAccessToken } from '../../services/api';
+import { api, buildApiWebSocketUrl, connectResilientSocket, getAccessToken } from '../../services/api';
 import { tx } from '../../i18n';
 
 type Coordinates = { latitude: number; longitude: number; distance_km?: number | null; eta_minutes?: number | null; updated_at?: string } | null;
@@ -32,32 +32,65 @@ export function BookingLocationMap({ bookingId, status, initialLocation, destina
     const token = getAccessToken();
     if (!token) return;
 
-    const apiUrl = new URL(API_URL, window.location.origin);
-    const websocketProtocol = apiUrl.protocol === 'https:' ? 'wss:' : 'ws:';
-    const socketUrl = new URL(`${apiUrl.pathname}/ws/bookings/${encodeURIComponent(bookingId)}/location`, apiUrl);
-    socketUrl.protocol = websocketProtocol;
-    socketUrl.searchParams.set('token', token);
+    let stopped = false;
+    let pollTimer = 0;
 
-    const socket = new WebSocket(socketUrl);
-    socket.onmessage = (event) => {
+    const pollLocation = async () => {
       try {
-        const message = JSON.parse(event.data) as { type?: string; data?: Coordinates };
-        if (message.type === 'location') {
-          const nextLocation = message.data ?? null;
-          if (nextLocation === null) {
-            setLocation(null);
-            setTemporarilyUnavailable(false);
-          } else if (isValidLocation(nextLocation)) {
-            setLocation(nextLocation);
-            setTemporarilyUnavailable(false);
-          }
+        const nextLocation = await api<Coordinates & { location?: null }>(`/bookings/${encodeURIComponent(bookingId)}/location`);
+        if (stopped || !nextLocation) return;
+        if (nextLocation.location === null) {
+          setLocation(null);
+          setTemporarilyUnavailable(false);
+        } else if (isValidLocation(nextLocation)) {
+          setLocation(nextLocation);
+          setTemporarilyUnavailable(false);
         }
       } catch {
-        // Ignore malformed live updates; the latest valid marker remains visible.
+        if (!stopped) setTemporarilyUnavailable(true);
       }
     };
-    socket.onerror = () => setTemporarilyUnavailable(true);
-    return () => socket.close();
+
+    const cleanupSocket = connectResilientSocket({
+      url: buildApiWebSocketUrl(`/ws/bookings/${encodeURIComponent(bookingId)}/location`, token),
+      onOpen: () => {
+        setTemporarilyUnavailable(false);
+        if (pollTimer) {
+          window.clearInterval(pollTimer);
+          pollTimer = 0;
+        }
+      },
+      onFallback: () => {
+        if (stopped || pollTimer) return;
+        void pollLocation();
+        pollTimer = window.setInterval(() => {
+          void pollLocation();
+        }, 8000);
+      },
+      onMessage: (event) => {
+        try {
+          const message = JSON.parse(event.data) as { type?: string; data?: Coordinates };
+          if (message.type === 'location') {
+            const nextLocation = message.data ?? null;
+            if (nextLocation === null) {
+              setLocation(null);
+              setTemporarilyUnavailable(false);
+            } else if (isValidLocation(nextLocation)) {
+              setLocation(nextLocation);
+              setTemporarilyUnavailable(false);
+            }
+          }
+        } catch {
+          return;
+        }
+      },
+    });
+
+    return () => {
+      stopped = true;
+      window.clearInterval(pollTimer);
+      cleanupSocket();
+    };
   }, [bookingId, status, managed]);
 
   if (!isValidLocation(location)) {

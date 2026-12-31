@@ -1,9 +1,12 @@
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.config import settings
 from app.core.observability import ObservabilityMiddleware, configure_logfire
@@ -12,17 +15,37 @@ from app.core.security_rate_limit import RateLimitMiddleware
 from app.db.session import Base, SessionLocal, engine, migrate_existing_schema
 from app.endpoint.v1.shared import _seed
 from app.endpoint.v1.router import api_v1_router
+from app.models import User
 from app.realtime import booking_sockets
+
+
+def _init_database_once() -> None:
+    """Create/sync schema and seed defaults safely across concurrent cold starts."""
+    try:
+        Base.metadata.create_all(bind=engine)
+    except IntegrityError:
+        pass
+    migrate_existing_schema()
+    if os.getenv("VERCEL") == "1" and settings.app_env.lower() == "production":
+        try:
+            with SessionLocal() as db:
+                if db.scalar(select(User.id).where(User.role == "agency").limit(1)):
+                    return
+        except Exception:
+            pass
+    with SessionLocal() as db:
+        try:
+            _seed(db)
+        except IntegrityError:
+            db.rollback()
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     validate_production_security()
     validate_service_auth_config()
     Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
-    Base.metadata.create_all(bind=engine)
-    migrate_existing_schema()
-    with SessionLocal() as db:
-        _seed(db)
+    _init_database_once()
     await booking_sockets.start_pubsub()
     try:
         yield

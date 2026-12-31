@@ -17,7 +17,7 @@ from app.core.security import create_backend_to_bow_service_token, create_mcp_to
 from app.db.session import SessionLocal, get_db
 from app.models import User
 from app.schemas import AgentChatGatewayRequest, AgentConfirmGatewayRequest, ConversationMessageCreate
-from app.services import conversation_memory
+from app.services import conversation_cache, conversation_memory
 
 router = APIRouter()
 
@@ -71,6 +71,8 @@ async def _proxy_bow_http(
         )
 
     headers = _build_bow_headers(user, user_token, trace_headers)
+    if settings.bow_vercel_protection_bypass_secret:
+        headers["x-vercel-protection-bypass"] = settings.bow_vercel_protection_bypass_secret
     url = f"{settings.bow_url.rstrip('/')}{path}"
     target_host = urlparse(url).netloc or url
     timeout = httpx.Timeout(timeout=settings.bow_request_timeout_seconds, connect=settings.bow_connect_timeout_seconds)
@@ -87,11 +89,14 @@ async def _proxy_bow_http(
             detail=f"BOW agent service is unavailable ({type(exc).__name__})",
         ) from exc
 
-    if resp.status_code >= 400:
+    if not resp.is_success:
         try:
             detail = resp.json().get("detail")
         except ValueError:
             detail = resp.text or "BOW agent request failed"
+        if 300 <= resp.status_code < 400:
+            detail = "BOW returned a redirect; check BOW_URL and its Vercel protection bypass secret"
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail)
         if resp.status_code >= 500:
             print(
                 f"[Daily Utility API BOW Proxy] upstream={resp.status_code} {method} {path} target={target_host} detail={detail}",
@@ -118,7 +123,6 @@ async def agent_chat_gateway(
         mode=payload.mode,
         language=payload.language,
     )
-    conversation_memory.append_message(db, session, "user", payload.message)
     context_window = conversation_memory.build_context_window(db, session)
 
     body = payload.model_dump(exclude_none=True)
@@ -136,8 +140,12 @@ async def agent_chat_gateway(
     )
 
     reply_text = (result.get("reply") or result.get("response") or result.get("message") or "").strip()
-    if reply_text:
-        conversation_memory.append_message(db, session, "assistant", reply_text)
+    if result.get("turn_persisted"):
+        conversation_cache.invalidate_conversation_cache(user.id, session.thread_id)
+    else:
+        conversation_memory.append_message(db, session, "user", payload.message)
+        if reply_text:
+            conversation_memory.append_message(db, session, "assistant", reply_text)
 
     result.setdefault("thread_id", session.thread_id)
     result["conversation_id"] = session.id
@@ -153,7 +161,7 @@ async def agent_confirm_gateway(
     user: User = Depends(get_current_user),
     token: str = Depends(get_auth_token),
 ):
-    return await _proxy_bow_http(
+    result = await _proxy_bow_http(
         "POST",
         "/agent/confirm",
         user,
@@ -161,6 +169,8 @@ async def agent_confirm_gateway(
         json_body=payload.model_dump(exclude_none=True),
         trace_headers=_trace_headers_from_request(request),
     )
+    conversation_cache.invalidate_conversation_cache(user.id, payload.thread_id)
+    return result
 
 
 @router.get(f"{settings.api_prefix}/agent/threads/{{thread_id}}")
@@ -317,6 +327,8 @@ async def agent_websocket_gateway(websocket: WebSocket):
             return
 
         bow_headers = _build_bow_headers(user, resolved_token, _trace_headers_from_request(websocket))
+        if settings.bow_vercel_protection_bypass_secret:
+            bow_headers["x-vercel-protection-bypass"] = settings.bow_vercel_protection_bypass_secret
 
         try:
             async with websockets.connect(

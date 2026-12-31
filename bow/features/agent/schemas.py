@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 class AgentChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     thread_id: str | None = Field(default=None, max_length=120)
+    booking_id: str | None = Field(default=None, max_length=36)
     mode: Literal["text", "voice"] = "text"
     location: str | None = Field(default=None, max_length=240)
     language: Literal["en", "ta", "hi"] = "en"
@@ -50,3 +51,4 @@ class AgentResponse(BaseModel):
     fast_path_used: bool = False
     agent_role: str = "customer"
     token_usage: dict[str, Any] | None = None
+    turn_persisted: bool = False

@@ -1,4 +1,5 @@
 import asyncio
+import random
 import time
 from typing import Any
 
@@ -15,6 +16,7 @@ logger = get_logger("backend_proxy")
 
 _backend_client: httpx.AsyncClient | None = None
 _backend_client_loop: asyncio.AbstractEventLoop | None = None
+_RETRYABLE_STATUS_CODES = frozenset({502, 503, 504})
 
 
 def get_backend_client() -> httpx.AsyncClient:
@@ -35,6 +37,11 @@ def get_backend_client() -> httpx.AsyncClient:
             base_url=settings.backend_url.rstrip("/"),
             timeout=timeout,
             limits=limits,
+            headers=(
+                {"x-vercel-protection-bypass": settings.backend_vercel_protection_bypass_secret}
+                if settings.backend_vercel_protection_bypass_secret
+                else None
+            ),
         )
         _backend_client_loop = current_loop
     return _backend_client
@@ -95,6 +102,8 @@ async def backend_request(
     idempotency_key: str | None = None,
 ) -> Any:
     """Execute an authenticated Backend HTTP call over the shared pooled client."""
+    if not settings.backend_url:
+        raise ToolError("BACKEND_URL is not configured on MCP server")
     client = get_backend_client()
     is_multipart = files is not None or form_data is not None
     headers = build_backend_headers(principal, idempotency_key=idempotency_key, multipart=is_multipart)
@@ -116,31 +125,50 @@ async def backend_request(
             req_kwargs["files"] = files
     else:
         req_kwargs["json"] = json_body
-    try:
-        response = await client.request(method, path, **req_kwargs)
-    except httpx.TimeoutException as exc:
-        logger.error(
-            "Backend request TIMED OUT %s %s base_url=%s elapsed_ms=%.2f error=%s",
-            method,
-            path,
-            settings.backend_url,
-            (time.perf_counter() - started) * 1000,
-            type(exc).__name__,
-        )
-        raise ToolError("Backend request timed out; please retry safely.") from exc
-    except httpx.HTTPError as exc:
-        logger.error(
-            "Backend request UNREACHABLE %s %s base_url=%s elapsed_ms=%.2f error=%s: %s",
-            method,
-            path,
-            settings.backend_url,
-            (time.perf_counter() - started) * 1000,
-            type(exc).__name__,
-            exc,
-        )
-        raise ToolError(f"Backend service unavailable: {type(exc).__name__}") from exc
 
+    can_retry = method.upper() == "GET" or (method.upper() == "POST" and bool(idempotency_key))
+    max_attempts = 2 if can_retry else 1
+    response: httpx.Response | None = None
+    for attempt in range(max_attempts):
+        try:
+            response = await client.request(method, path, **req_kwargs)
+            if response.status_code in _RETRYABLE_STATUS_CODES and attempt + 1 < max_attempts:
+                await asyncio.sleep(0.15 + random.uniform(0.0, 0.1))
+                continue
+            break
+        except httpx.TimeoutException as exc:
+            if attempt + 1 < max_attempts:
+                await asyncio.sleep(0.15 + random.uniform(0.0, 0.1))
+                continue
+            logger.error(
+                "Backend request TIMED OUT %s %s base_url=%s elapsed_ms=%.2f error=%s",
+                method,
+                path,
+                settings.backend_url,
+                (time.perf_counter() - started) * 1000,
+                type(exc).__name__,
+            )
+            raise ToolError("Backend request timed out; please retry safely.") from exc
+        except httpx.HTTPError as exc:
+            if attempt + 1 < max_attempts:
+                await asyncio.sleep(0.15 + random.uniform(0.0, 0.1))
+                continue
+            logger.error(
+                "Backend request UNREACHABLE %s %s base_url=%s elapsed_ms=%.2f error=%s: %s",
+                method,
+                path,
+                settings.backend_url,
+                (time.perf_counter() - started) * 1000,
+                type(exc).__name__,
+                exc,
+            )
+            raise ToolError(f"Backend service unavailable: {type(exc).__name__}") from exc
+
+    assert response is not None
     elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+    if 300 <= response.status_code < 400:
+        logger.error("Backend returned redirect %s for %s %s", response.status_code, method, path)
+        raise ToolError("Backend returned a redirect; check BACKEND_URL and its Vercel protection bypass secret")
     if response.status_code >= 400:
         try:
             detail = response.json().get("detail")
@@ -164,4 +192,6 @@ async def backend_request(
     logger.debug("Backend request done %s %s status=%s elapsed_ms=%.2f", method, path, response.status_code, elapsed_ms)
     if response.status_code == 204 or not response.content:
         return {"status": "ok"}
+    if "application/json" not in response.headers.get("content-type", "").lower():
+        raise ToolError("Backend returned non-JSON content; check BACKEND_URL deployment routing")
     return response.json()

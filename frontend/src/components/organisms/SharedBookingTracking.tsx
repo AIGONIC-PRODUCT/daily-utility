@@ -6,7 +6,7 @@ import {
   CalendarDays, Check, Clock3, ExternalLink, MapPin, ShieldCheck,
   Smartphone, Star, Wrench, AlertTriangle, Radio,
 } from 'lucide-react';
-import { API_URL, ApiError, api } from '../../services/api';
+import { API_URL, ApiError, api, buildApiWebSocketUrl, connectResilientSocket } from '../../services/api';
 import { Button, Status, Surface } from '../ui/primitives';
 import { BookingLocationMap } from './BookingLocationMap';
 import { tx } from '../../i18n';
@@ -109,32 +109,28 @@ export function SharedBookingTracking() {
     const status = trackingQuery.data?.status;
     if (status && ['completed', 'closed', 'cancelled'].includes(status)) return undefined;
 
-    const apiUrl = new URL(API_URL, window.location.origin);
-    const wsProto = apiUrl.protocol === 'https:' ? 'wss:' : 'ws:';
-    const socketUrl = new URL(`${apiUrl.pathname}/ws/track/${encodeURIComponent(token)}`, apiUrl);
-    socketUrl.protocol = wsProto;
-
-    const socket = new WebSocket(socketUrl);
-    socket.onmessage = (event) => {
-      try {
-        const message = JSON.parse(event.data) as {
-          type?: string;
-          data?: PublicTrackingLocation | null;
-        };
-        if (message.type === 'share_revoked') {
-          setRevokedBySocket(true);
+    return connectResilientSocket({
+      url: buildApiWebSocketUrl(`/ws/track/${encodeURIComponent(token)}`),
+      onMessage: (event) => {
+        try {
+          const message = JSON.parse(event.data) as {
+            type?: string;
+            data?: PublicTrackingLocation | null;
+          };
+          if (message.type === 'share_revoked') {
+            setRevokedBySocket(true);
+            return;
+          }
+          if (message.type === 'location') {
+            setLiveLocation(message.data ?? null);
+          } else if (message.type === 'booking_update') {
+            void queryClient.invalidateQueries({ queryKey: ['shared-booking-track', token] });
+          }
+        } catch {
           return;
         }
-        if (message.type === 'location') {
-          setLiveLocation(message.data ?? null);
-        } else if (message.type === 'booking_update') {
-          void queryClient.invalidateQueries({ queryKey: ['shared-booking-track', token] });
-        }
-      } catch {
-        // Keep current tracking view on malformed payloads.
-      }
-    };
-    return () => socket.close();
+      },
+    });
   }, [token, revokedBySocket, trackingQuery.data?.status, queryClient]);
 
   const data = trackingQuery.data;

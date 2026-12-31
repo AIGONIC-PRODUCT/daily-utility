@@ -332,7 +332,7 @@ async def run_agent_tests() -> None:
         finally:
             await restarted_service.shutdown()
 
-        # 4. Real AgentService (with real Gemini config) degrades gracefully with real MCP service cards!
+        # 4. Real AgentService (with real Gemini config) handles live turn OR degrades gracefully with MCP service cards
         bow_main.app.dependency_overrides.clear()
         real_service = AgentService()
         await real_service.startup()
@@ -342,11 +342,33 @@ async def run_agent_tests() -> None:
                 token_a,
             )
             assert real_urg.sentiment == "urgent" and real_urg.spoken_text
-            assert real_urg.ui_card and real_urg.ui_card.type == "services" and len(real_urg.ui_card.items) >= 1
+            assert real_urg.ui_card and real_urg.ui_card.type in {"services", "confirmation"} and len(real_urg.ui_card.items) >= 1
             scoped_threads.append(f"{uid_a}:{real_urg.thread_id}")
-            print(f"[PASS] Real AgentService degraded gracefully with MCP service cards (model={real_urg.model})")
+            print(f"[PASS] Real AgentService handled urgent request cleanly (status={real_urg.status}, card={real_urg.ui_card.type}, model={real_urg.model})")
         finally:
             await real_service.shutdown()
+
+        # 5. Deterministic degraded fallback when LLM fails still surfaces MCP service cards
+        class FailingLLM:
+            def bind_tools(self, _tools):
+                return self
+
+            async def ainvoke(self, _messages):
+                raise RuntimeError("Simulated LLM outage")
+
+        degraded_service = AgentService(llm_factory=FailingLLM)
+        await degraded_service.startup()
+        try:
+            deg_urg = await degraded_service.handle_message(
+                AgentChatRequest(message="my pipe burst urgently", mode="voice"),
+                token_a,
+            )
+            assert deg_urg.status == "degraded" and deg_urg.sentiment == "urgent"
+            assert deg_urg.ui_card and deg_urg.ui_card.type == "services" and len(deg_urg.ui_card.items) >= 1
+            scoped_threads.append(f"{uid_a}:{deg_urg.thread_id}")
+            print("[PASS] Degraded fallback returned MCP service cards when LLM failed")
+        finally:
+            await degraded_service.shutdown()
 
     finally:
         bow_main.app.dependency_overrides.clear()

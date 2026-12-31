@@ -37,6 +37,7 @@ conversation_session_table = Table(
     Column("scoped_thread_id", String(180), unique=True, nullable=False),
     Column("user_id", String(36), nullable=False),
     Column("thread_id", String(120), nullable=False),
+    Column("booking_id", String(36), nullable=True),
     Column("organization_id", String(64), nullable=True),
     Column("mode", String(16), nullable=False),
     Column("language", String(8), nullable=False),
@@ -140,6 +141,7 @@ class ConversationStore:
         mode: str,
         language: str | None,
         model: str,
+        booking_id: str | None = None,
     ) -> dict[str, Any] | None:
         db = self._get_db()
         if db is None:
@@ -153,15 +155,22 @@ class ConversationStore:
             ).mappings().first()
             if row:
                 resolved_language = language or row["language"] or "en"
+                resolved_booking = row["booking_id"] or booking_id
                 db.execute(
                     conversation_session_table.update()
                     .where(conversation_session_table.c.id == row["id"])
-                    .values(mode=mode, language=resolved_language, updated_at=now)
+                    .values(
+                        mode=mode,
+                        language=resolved_language,
+                        booking_id=resolved_booking,
+                        updated_at=now,
+                    )
                 )
                 db.commit()
                 updated = _session_dict(row)
                 updated["mode"] = mode
                 updated["language"] = resolved_language
+                updated["booking_id"] = resolved_booking
                 return updated
 
             session_id = str(uuid4())
@@ -171,6 +180,7 @@ class ConversationStore:
                 "scoped_thread_id": scoped_thread_id,
                 "user_id": user_id,
                 "thread_id": thread_id,
+                "booking_id": booking_id,
                 "organization_id": organization_id,
                 "mode": mode,
                 "language": resolved_language,

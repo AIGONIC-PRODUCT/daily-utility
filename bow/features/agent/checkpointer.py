@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 from typing import Any
@@ -24,6 +25,9 @@ class CheckpointManager:
 
     def __init__(self) -> None:
         self._pool: AsyncConnectionPool | None = None
+        self._pool_loop: asyncio.AbstractEventLoop | None = None
+        self._started_loop: asyncio.AbstractEventLoop | None = None
+        self._retry_after: float = 0.0
         self._checkpointer: BaseCheckpointSaver = InMemorySaver()
         self._using_postgres = False
 
@@ -35,21 +39,42 @@ class CheckpointManager:
     def using_postgres(self) -> bool:
         return self._using_postgres
 
+    @property
+    def is_loop_ready(self) -> bool:
+        try:
+            loop = asyncio.get_running_loop()
+            if self._pool is not None and self._pool_loop is loop:
+                return True
+            if self._started_loop is loop:
+                return not self._retry_after or loop.time() < self._retry_after
+            return False
+        except RuntimeError:
+            return False
+
     async def startup(self) -> BaseCheckpointSaver:
+        current_loop = asyncio.get_running_loop()
+        if self._pool is not None and self._pool_loop is current_loop:
+            return self._checkpointer
+        if self._pool is not None and self._pool_loop is not current_loop:
+            self._pool = None
+            self._pool_loop = None
+            self._using_postgres = False
         conninfo = settings.psycopg_database_url
         if not conninfo or not conninfo.startswith("postgresql://"):
             logfire.warn("bow.checkpointer.inmemory_fallback", reason="missing_postgres_url")
             self._checkpointer = InMemorySaver()
             self._using_postgres = False
+            self._started_loop = current_loop
+            self._retry_after = 0.0
             return self._checkpointer
 
         try:
             logger.debug("Opening PostgreSQL AsyncConnectionPool for LangGraph checkpointer...")
-            pool_max = 2 if os.getenv("VERCEL") == "1" else 10
+            is_vercel = os.getenv("VERCEL") == "1"
             pool = AsyncConnectionPool(
                 conninfo=conninfo,
-                min_size=1,
-                max_size=pool_max,
+                min_size=0 if is_vercel else 1,
+                max_size=2 if is_vercel else 10,
                 timeout=5.0,
                 open=False,
                 kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, "connect_timeout": 5},
@@ -58,6 +83,9 @@ class CheckpointManager:
             saver = AsyncPostgresSaver(pool)
             await saver.setup()
             self._pool = pool
+            self._pool_loop = current_loop
+            self._started_loop = current_loop
+            self._retry_after = 0.0
             self._checkpointer = saver
             self._using_postgres = True
             logger.info("PostgreSQL LangGraph checkpointer ready")
@@ -74,12 +102,16 @@ class CheckpointManager:
             )
             self._checkpointer = InMemorySaver()
             self._using_postgres = False
+            self._started_loop = current_loop
+            self._retry_after = current_loop.time() + 15.0
         return self._checkpointer
 
     async def shutdown(self) -> None:
         if self._pool is not None:
-            await self._pool.close()
+            if self._pool_loop is asyncio.get_running_loop():
+                await self._pool.close()
             self._pool = None
+            self._pool_loop = None
             self._using_postgres = False
 
 

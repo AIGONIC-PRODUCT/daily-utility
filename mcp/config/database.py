@@ -1,4 +1,5 @@
 from collections.abc import Generator
+import os
 
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -15,8 +16,17 @@ def create_db_engine(database_url: str | None = None) -> Engine | None:
     url = database_url or settings.sqlalchemy_database_url
     if not url:
         return None
-    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    return create_engine(url, connect_args=connect_args, pool_pre_ping=True)
+    if url.startswith("sqlite"):
+        return create_engine(url, connect_args={"check_same_thread": False}, pool_pre_ping=True)
+    is_vercel = os.getenv("VERCEL") == "1"
+    return create_engine(
+        url,
+        connect_args={"connect_timeout": 10},
+        pool_size=2 if is_vercel else 5,
+        max_overflow=3 if is_vercel else 10,
+        pool_recycle=300 if is_vercel else 1800,
+        pool_pre_ping=True,
+    )
 
 
 engine = create_db_engine()

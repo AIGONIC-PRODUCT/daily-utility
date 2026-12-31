@@ -518,6 +518,7 @@ def build_system_prompt(
 
     trusted_context: dict[str, Any] = {
         "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        "now_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
         "user": {
             "name": ctx.name,
             "role": ctx.role,

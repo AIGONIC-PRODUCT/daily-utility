@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+import jwt
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
@@ -160,13 +161,27 @@ async def run_regressions() -> None:
         print("[PASS] Stale PendingAction cleared on topic switch, preserved on 503 retry, and persisted to checkpoint")
 
         # 3. WebSocket /agent/ws auth validation, malformed JSON handling, and real barge_in cancellation
+        gateway_secret = orig_secret or "test-gateway-secret-at-least-32-bytes"
+        bow_settings.service_auth_secret = gateway_secret
+        gateway_tok = jwt.encode(
+            {
+                "sub": "svc:aigonic-backend",
+                "iss": bow_settings.jwt_issuer,
+                "aud": bow_settings.bow_jwt_audience,
+                "iat": datetime.now(timezone.utc),
+                "exp": datetime.now(timezone.utc) + timedelta(seconds=60),
+            },
+            gateway_secret,
+            algorithm=bow_settings.jwt_algorithm,
+        )
+        ws_headers = {"X-Service-Token": gateway_tok}
         slow_svc = AgentService(llm_factory=SlowLLM)
         bow_main.app.dependency_overrides[get_agent_service] = lambda: slow_svc
         try:
             with TestClient(bow_main.app) as client:
                 # 3a. Invalid first-frame auth must be rejected with 401 before sending authenticated
                 with patch.object(mcp_client, "fetch_user_profile", new=AsyncMock(side_effect=MCPAuthError("Invalid token"))):
-                    with client.websocket_connect("/agent/ws") as ws:
+                    with client.websocket_connect("/agent/ws", headers=ws_headers) as ws:
                         ws.send_json({"type": "auth", "token": "bad-token"})
                         err = ws.receive_json()
                         assert err["type"] == "error" and err["code"] == 401
@@ -174,7 +189,7 @@ async def run_regressions() -> None:
                 # 3b. Valid auth -> malformed JSON returns 400 without killing socket; barge_in cancels slow turn
                 with patch.object(mcp_client, "fetch_user_profile", new=AsyncMock(return_value=profile)), \
                      patch.object(mcp_client, "call_tool", new=AsyncMock(return_value=[])):
-                    with client.websocket_connect("/agent/ws") as ws:
+                    with client.websocket_connect("/agent/ws", headers=ws_headers) as ws:
                         ws.send_json({"type": "auth", "token": "good-token"})
                         assert ws.receive_json()["type"] == "authenticated"
 

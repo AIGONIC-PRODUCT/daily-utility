@@ -8,16 +8,17 @@ from sqlalchemy.engine import URL
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+_ON_VERCEL = os.getenv("VERCEL") == "1"
 DEFAULT_UPLOAD_DIR = (
     Path("/tmp/worker-connect-uploads")
-    if os.getenv("VERCEL") == "1"
+    if _ON_VERCEL
     else BACKEND_DIR / "uploads"
 )
 
 
 class Settings(BaseSettings):
     app_name: str = "Daily Utility API"
-    app_env: str = "development"
+    app_env: str = "production" if _ON_VERCEL else "development"
     api_prefix: str = "/api"
     app_timezone: str = "Asia/Kolkata"
     database_url: str = ""
@@ -29,10 +30,10 @@ class Settings(BaseSettings):
     postgres_port: int = 5432
     running_in_docker: bool = False
     database_config_source: str = ""
-    db_pool_size: int = 10
-    db_max_overflow: int = 20
+    db_pool_size: int = 2 if _ON_VERCEL else 10
+    db_max_overflow: int = 3 if _ON_VERCEL else 20
     db_pool_timeout: int = 30
-    db_pool_recycle: int = 1800
+    db_pool_recycle: int = 300 if _ON_VERCEL else 1800
     db_connect_timeout: int = 10
     db_statement_timeout_ms: int = 15000
     db_slow_query_threshold_ms: int = 500
@@ -46,6 +47,7 @@ class Settings(BaseSettings):
     mcp_token_expire_seconds: int = 300
     service_auth_secret: str = ""
     bow_url: str = "http://127.0.0.1:8002"
+    bow_vercel_protection_bypass_secret: str = ""
     bow_connect_timeout_seconds: float = 8.0
     bow_request_timeout_seconds: float = 45.0
     redis_url: str = ""
@@ -99,7 +101,7 @@ class Settings(BaseSettings):
     razorpay_live_payments_enabled: bool = False
 
     model_config = SettingsConfigDict(
-        env_file=str(BACKEND_DIR / ".env"),
+        env_file=None if _ON_VERCEL else str(BACKEND_DIR / ".env"),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -170,8 +172,7 @@ class Settings(BaseSettings):
             ).render_as_string(hide_password=False)
             self.database_config_source = "POSTGRES_*"
             return self
-        if self.running_in_docker:
-            # Never synthesize a passwordless PostgreSQL URL when configuration is missing.
+        if self.running_in_docker or os.getenv("VERCEL") == "1" or self.app_env.lower() == "production":
             self.database_url = ""
             self.database_config_source = "missing"
             return self

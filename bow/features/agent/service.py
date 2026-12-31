@@ -1,4 +1,6 @@
+import asyncio
 import inspect
+import os
 import time
 from typing import Any, Callable
 from uuid import uuid4
@@ -80,14 +82,25 @@ class AgentService:
         )
         self._graph = build_agent_graph(self._checkpoint_mgr.checkpointer)
         self._llm_factory = llm_factory
+        self._startup_lock: asyncio.Lock | None = None
+        self._startup_lock_loop: asyncio.AbstractEventLoop | None = None
 
     @property
     def using_postgres_checkpointer(self) -> bool:
         return self._checkpoint_mgr.using_postgres
 
     async def startup(self) -> None:
-        checkpointer = await self._checkpoint_mgr.startup()
-        self._graph = build_agent_graph(checkpointer)
+        loop = asyncio.get_running_loop()
+        if self._startup_lock is None or self._startup_lock_loop is not loop:
+            self._startup_lock = asyncio.Lock()
+            self._startup_lock_loop = loop
+        async with self._startup_lock:
+            checkpointer = await self._checkpoint_mgr.startup()
+            self._graph = build_agent_graph(checkpointer)
+
+    async def _ensure_serverless_started(self) -> None:
+        if os.getenv("VERCEL") == "1" and not self._checkpoint_mgr.is_loop_ready:
+            await self.startup()
 
     async def shutdown(self) -> None:
         await self._checkpoint_mgr.shutdown()
@@ -98,6 +111,7 @@ class AgentService:
         return public_thread, f"{user_id}:{public_thread}"
 
     async def get_thread_state(self, user_id: str, thread_id: str) -> dict[str, Any]:
+        await self._ensure_serverless_started()
         scoped = f"{user_id}:{thread_id}"
         pending = await self._pending_store.get(scoped)
         sess_data = await self._conv_store.get_session_with_messages(scoped)
@@ -185,6 +199,7 @@ class AgentService:
         user_bearer_token: str,
     ) -> AgentResponse:
         """Process a voice/text message through the Customer or Worker agent."""
+        await self._ensure_serverless_started()
         started = time.perf_counter()
         set_request_stage("agent.fetch_profile")
         profile = await mcp_client.fetch_user_profile(user_bearer_token)
@@ -201,6 +216,7 @@ class AgentService:
             mode=request.mode,
             language=request.language,
             model=settings.gemini_model,
+            booking_id=request.booking_id,
         )
 
         set_request_stage("agent.check_pending")
@@ -296,35 +312,38 @@ class AgentService:
                     "estimated_cost_usd": 0.0,
                     "cache_hits": {"fast_path": True},
                 }
+                fast_persisted = False
                 if session_row:
-                    await self._conv_store.record_turn(
-                        session_id=session_row["id"],
-                        user_text=request.message,
-                        assistant_text=fast_reply,
-                        spoken_text=format_spoken_text(fast_reply),
-                        status="completed",
-                        model=settings.gemini_model,
-                        mode=request.mode,
-                        language=request.language,
-                        request_id=req_id,
-                        intent=intent_info.intent,
-                        sentiment=intent_info.sentiment,
-                        fast_path_used=True,
-                        input_tokens=0,
-                        output_tokens=0,
-                        cached_input_tokens=0,
-                        total_tokens=0,
-                        agent_iterations=0,
-                        tools_used=[],
-                        latency_ms=latency_ms,
-                        estimated_cost_usd=0.0,
-                        cache_hits=token_usage["cache_hits"],
-                        budget_snapshot={"summary_tokens": estimate_tokens(rolling_summary)},
-                        ui_card=fast_card.model_dump(mode="json"),
-                        pending_action=None,
-                        active_state_patch={"last_intent": intent_info.intent},
-                        task_succeeded=True,
-                    )
+                    fast_persisted = (
+                        await self._conv_store.record_turn(
+                            session_id=session_row["id"],
+                            user_text=request.message,
+                            assistant_text=fast_reply,
+                            spoken_text=format_spoken_text(fast_reply),
+                            status="completed",
+                            model=settings.gemini_model,
+                            mode=request.mode,
+                            language=request.language,
+                            request_id=req_id,
+                            intent=intent_info.intent,
+                            sentiment=intent_info.sentiment,
+                            fast_path_used=True,
+                            input_tokens=0,
+                            output_tokens=0,
+                            cached_input_tokens=0,
+                            total_tokens=0,
+                            agent_iterations=0,
+                            tools_used=[],
+                            latency_ms=latency_ms,
+                            estimated_cost_usd=0.0,
+                            cache_hits=token_usage["cache_hits"],
+                            budget_snapshot={"summary_tokens": estimate_tokens(rolling_summary)},
+                            ui_card=fast_card.model_dump(mode="json"),
+                            pending_action=None,
+                            active_state_patch={"last_intent": intent_info.intent},
+                            task_succeeded=True,
+                        )
+                    ) is not None
                 logfire.info(
                     "bow.agent.fast_path_completed",
                     user_id=ctx.user_id,
@@ -346,6 +365,7 @@ class AgentService:
                     fast_path_used=True,
                     agent_role=ctx.role,
                     token_usage=token_usage,
+                    turn_persisted=fast_persisted,
                 )
 
             # Check Semantic Cache for repeatable informational/general catalog queries (0 LLM tokens).
@@ -373,35 +393,38 @@ class AgentService:
                     "estimated_cost_usd": 0.0,
                     "cache_hits": {"semantic": True, "summary": summary_cache_hit},
                 }
+                sem_persisted = False
                 if session_row:
-                    await self._conv_store.record_turn(
-                        session_id=session_row["id"],
-                        user_text=request.message,
-                        assistant_text=cached_reply,
-                        spoken_text=format_spoken_text(cached_reply),
-                        status="completed",
-                        model=settings.gemini_model,
-                        mode=request.mode,
-                        language=request.language,
-                        request_id=req_id,
-                        intent=intent_info.intent,
-                        sentiment=intent_info.sentiment,
-                        fast_path_used=True,
-                        input_tokens=0,
-                        output_tokens=0,
-                        cached_input_tokens=0,
-                        total_tokens=0,
-                        agent_iterations=0,
-                        tools_used=cached_tools,
-                        latency_ms=latency_ms,
-                        estimated_cost_usd=0.0,
-                        cache_hits=token_usage["cache_hits"],
-                        budget_snapshot={"summary_tokens": estimate_tokens(rolling_summary)},
-                        ui_card=cached_card,
-                        pending_action=None,
-                        active_state_patch={"last_intent": intent_info.intent},
-                        task_succeeded=True,
-                    )
+                    sem_persisted = (
+                        await self._conv_store.record_turn(
+                            session_id=session_row["id"],
+                            user_text=request.message,
+                            assistant_text=cached_reply,
+                            spoken_text=format_spoken_text(cached_reply),
+                            status="completed",
+                            model=settings.gemini_model,
+                            mode=request.mode,
+                            language=request.language,
+                            request_id=req_id,
+                            intent=intent_info.intent,
+                            sentiment=intent_info.sentiment,
+                            fast_path_used=True,
+                            input_tokens=0,
+                            output_tokens=0,
+                            cached_input_tokens=0,
+                            total_tokens=0,
+                            agent_iterations=0,
+                            tools_used=cached_tools,
+                            latency_ms=latency_ms,
+                            estimated_cost_usd=0.0,
+                            cache_hits=token_usage["cache_hits"],
+                            budget_snapshot={"summary_tokens": estimate_tokens(rolling_summary)},
+                            ui_card=cached_card,
+                            pending_action=None,
+                            active_state_patch={"last_intent": intent_info.intent},
+                            task_succeeded=True,
+                        )
+                    ) is not None
                 return AgentResponse(
                     thread_id=public_thread_id,
                     status="completed",
@@ -416,6 +439,7 @@ class AgentService:
                     fast_path_used=True,
                     agent_role=ctx.role,
                     token_usage=token_usage,
+                    turn_persisted=sem_persisted,
                 )
 
             retrieved_knowledge, retrieval_cache_hit = self._caches.retrieve_knowledge(
@@ -501,35 +525,37 @@ class AgentService:
                 )
                 await self._record_turn(scoped_thread, request.message, degraded.reply)
                 if session_row:
-                    await self._conv_store.record_turn(
-                        session_id=session_row["id"],
-                        user_text=request.message,
-                        assistant_text=degraded.reply,
-                        spoken_text=degraded.spoken_text,
-                        status=degraded.status,
-                        model=settings.gemini_model,
-                        mode=request.mode,
-                        language=request.language,
-                        request_id=req_id,
-                        intent=intent_info.intent,
-                        sentiment=intent_info.sentiment,
-                        fast_path_used=False,
-                        input_tokens=0,
-                        output_tokens=0,
-                        cached_input_tokens=0,
-                        total_tokens=0,
-                        agent_iterations=0,
-                        tools_used=degraded.tools_used,
-                        latency_ms=round((time.perf_counter() - started) * 1000, 2),
-                        estimated_cost_usd=0.0,
-                        cache_hits={"prompt": prompt_prefix_hit, "retrieval": retrieval_cache_hit, "summary": summary_cache_hit},
-                        budget_snapshot={"summary_tokens": estimate_tokens(rolling_summary)},
-                        ui_card=degraded.ui_card.model_dump(mode="json") if degraded.ui_card else None,
-                        pending_action=None,
-                        active_state_patch={"last_intent": intent_info.intent},
-                        task_succeeded=False,
-                        error_code=type(exc).__name__,
-                    )
+                    degraded.turn_persisted = (
+                        await self._conv_store.record_turn(
+                            session_id=session_row["id"],
+                            user_text=request.message,
+                            assistant_text=degraded.reply,
+                            spoken_text=degraded.spoken_text,
+                            status=degraded.status,
+                            model=settings.gemini_model,
+                            mode=request.mode,
+                            language=request.language,
+                            request_id=req_id,
+                            intent=intent_info.intent,
+                            sentiment=intent_info.sentiment,
+                            fast_path_used=False,
+                            input_tokens=0,
+                            output_tokens=0,
+                            cached_input_tokens=0,
+                            total_tokens=0,
+                            agent_iterations=0,
+                            tools_used=degraded.tools_used,
+                            latency_ms=round((time.perf_counter() - started) * 1000, 2),
+                            estimated_cost_usd=0.0,
+                            cache_hits={"prompt": prompt_prefix_hit, "retrieval": retrieval_cache_hit, "summary": summary_cache_hit},
+                            budget_snapshot={"summary_tokens": estimate_tokens(rolling_summary)},
+                            ui_card=degraded.ui_card.model_dump(mode="json") if degraded.ui_card else None,
+                            pending_action=None,
+                            active_state_patch={"last_intent": intent_info.intent},
+                            task_succeeded=False,
+                            error_code=type(exc).__name__,
+                        )
+                    ) is not None
                 return degraded
 
             pending_dict = result.get("pending_action")
@@ -596,6 +622,7 @@ class AgentService:
                     location=request.location,
                 )
 
+            turn_persisted = False
             if session_row:
                 state_patch: dict[str, Any] = {
                     "last_intent": intent_info.intent,
@@ -603,34 +630,36 @@ class AgentService:
                 }
                 if intent_info.detected_category:
                     state_patch["category"] = intent_info.detected_category
-                await self._conv_store.record_turn(
-                    session_id=session_row["id"],
-                    user_text=request.message,
-                    assistant_text=reply_text,
-                    spoken_text=format_spoken_text(reply_text),
-                    status=status_val,
-                    model=settings.gemini_model,
-                    mode=request.mode,
-                    language=request.language,
-                    request_id=req_id,
-                    intent=intent_info.intent,
-                    sentiment=intent_info.sentiment,
-                    fast_path_used=False,
-                    input_tokens=usage.input_tokens,
-                    output_tokens=usage.output_tokens,
-                    cached_input_tokens=usage.cached_input_tokens,
-                    total_tokens=usage.total_tokens,
-                    agent_iterations=usage.agent_iterations,
-                    tools_used=tools_used,
-                    latency_ms=latency_ms,
-                    estimated_cost_usd=usage.estimated_cost_usd,
-                    cache_hits=cache_hits,
-                    budget_snapshot={**budget_stats, "summary_tokens": estimate_tokens(rolling_summary)},
-                    ui_card=ui_card.model_dump(mode="json") if ui_card else None,
-                    pending_action=pending_obj.model_dump(mode="json") if pending_obj else None,
-                    active_state_patch=state_patch,
-                    task_succeeded=True,
-                )
+                turn_persisted = (
+                    await self._conv_store.record_turn(
+                        session_id=session_row["id"],
+                        user_text=request.message,
+                        assistant_text=reply_text,
+                        spoken_text=format_spoken_text(reply_text),
+                        status=status_val,
+                        model=settings.gemini_model,
+                        mode=request.mode,
+                        language=request.language,
+                        request_id=req_id,
+                        intent=intent_info.intent,
+                        sentiment=intent_info.sentiment,
+                        fast_path_used=False,
+                        input_tokens=usage.input_tokens,
+                        output_tokens=usage.output_tokens,
+                        cached_input_tokens=usage.cached_input_tokens,
+                        total_tokens=usage.total_tokens,
+                        agent_iterations=usage.agent_iterations,
+                        tools_used=tools_used,
+                        latency_ms=latency_ms,
+                        estimated_cost_usd=usage.estimated_cost_usd,
+                        cache_hits=cache_hits,
+                        budget_snapshot={**budget_stats, "summary_tokens": estimate_tokens(rolling_summary)},
+                        ui_card=ui_card.model_dump(mode="json") if ui_card else None,
+                        pending_action=pending_obj.model_dump(mode="json") if pending_obj else None,
+                        active_state_patch=state_patch,
+                        task_succeeded=True,
+                    )
+                ) is not None
 
             logfire.info(
                 "bow.agent.message_completed",
@@ -660,6 +689,7 @@ class AgentService:
                 fast_path_used=False,
                 agent_role=ctx.role,
                 token_usage=token_usage,
+                turn_persisted=turn_persisted,
             )
 
     async def handle_confirmation(
@@ -672,6 +702,7 @@ class AgentService:
         intent_info: IntentSentimentResult | None = None,
     ) -> AgentResponse:
         """Execute or reject a persisted pending mutating MCP action and update verified memory."""
+        await self._ensure_serverless_started()
         set_request_stage("agent.confirm.lookup")
         started = time.perf_counter()
         if user_id and user_role:
@@ -714,35 +745,38 @@ class AgentService:
             user_note = request.note.strip() or "Reject action"
             await self._record_turn(scoped_thread, user_note, reply)
             reject_card = UICard(type="info", title="Action Cancelled", subtitle=pending.summary)
+            reject_persisted = False
             if session_row:
-                await self._conv_store.record_turn(
-                    session_id=session_row["id"],
-                    user_text=user_note,
-                    assistant_text=reply,
-                    spoken_text=reply,
-                    status="completed",
-                    model=settings.gemini_model,
-                    mode=request.mode,
-                    language=resolved_lang,
-                    request_id=get_request_id(),
-                    intent=intent_info.intent if intent_info else "reject",
-                    sentiment=intent_info.sentiment if intent_info else "neutral",
-                    fast_path_used=True,
-                    input_tokens=0,
-                    output_tokens=0,
-                    cached_input_tokens=0,
-                    total_tokens=0,
-                    agent_iterations=0,
-                    tools_used=[],
-                    latency_ms=round((time.perf_counter() - started) * 1000, 2),
-                    estimated_cost_usd=0.0,
-                    cache_hits={"fast_path": True},
-                    budget_snapshot={},
-                    ui_card=reject_card.model_dump(mode="json"),
-                    pending_action=None,
-                    active_state_patch={"last_intent": "reject"},
-                    task_succeeded=True,
-                )
+                reject_persisted = (
+                    await self._conv_store.record_turn(
+                        session_id=session_row["id"],
+                        user_text=user_note,
+                        assistant_text=reply,
+                        spoken_text=reply,
+                        status="completed",
+                        model=settings.gemini_model,
+                        mode=request.mode,
+                        language=resolved_lang,
+                        request_id=get_request_id(),
+                        intent=intent_info.intent if intent_info else "reject",
+                        sentiment=intent_info.sentiment if intent_info else "neutral",
+                        fast_path_used=True,
+                        input_tokens=0,
+                        output_tokens=0,
+                        cached_input_tokens=0,
+                        total_tokens=0,
+                        agent_iterations=0,
+                        tools_used=[],
+                        latency_ms=round((time.perf_counter() - started) * 1000, 2),
+                        estimated_cost_usd=0.0,
+                        cache_hits={"fast_path": True},
+                        budget_snapshot={},
+                        ui_card=reject_card.model_dump(mode="json"),
+                        pending_action=None,
+                        active_state_patch={"last_intent": "reject"},
+                        task_succeeded=True,
+                    )
+                ) is not None
             return AgentResponse(
                 thread_id=request.thread_id,
                 status="completed",
@@ -754,6 +788,8 @@ class AgentService:
                 intent=intent_info.intent if intent_info else "reject",
                 sentiment=intent_info.sentiment if intent_info else "neutral",
                 fast_path_used=True,
+                agent_role=resolved_role,
+                turn_persisted=reject_persisted,
             )
 
         args = dict(pending.arguments)
@@ -843,35 +879,38 @@ class AgentService:
         user_note = request.note.strip() or "Confirm action"
         await self._record_turn(scoped_thread, user_note, reply)
         confirm_card = build_ui_card(result, None)
+        confirm_persisted = False
         if session_row:
-            await self._conv_store.record_turn(
-                session_id=session_row["id"],
-                user_text=user_note,
-                assistant_text=reply,
-                spoken_text=reply,
-                status="completed",
-                model=settings.gemini_model,
-                mode=request.mode,
-                language=resolved_lang,
-                request_id=get_request_id(),
-                intent=intent_info.intent if intent_info else "confirm",
-                sentiment=intent_info.sentiment if intent_info else "neutral",
-                fast_path_used=True,
-                input_tokens=0,
-                output_tokens=0,
-                cached_input_tokens=0,
-                total_tokens=0,
-                agent_iterations=0,
-                tools_used=[pending.tool_name],
-                latency_ms=round((time.perf_counter() - started) * 1000, 2),
-                estimated_cost_usd=0.0,
-                cache_hits={"fast_path": True},
-                budget_snapshot={},
-                ui_card=confirm_card.model_dump(mode="json") if confirm_card else None,
-                pending_action=None,
-                active_state_patch={"last_intent": "confirm", "last_booking_code": code},
-                task_succeeded=True,
-            )
+            confirm_persisted = (
+                await self._conv_store.record_turn(
+                    session_id=session_row["id"],
+                    user_text=user_note,
+                    assistant_text=reply,
+                    spoken_text=reply,
+                    status="completed",
+                    model=settings.gemini_model,
+                    mode=request.mode,
+                    language=resolved_lang,
+                    request_id=get_request_id(),
+                    intent=intent_info.intent if intent_info else "confirm",
+                    sentiment=intent_info.sentiment if intent_info else "neutral",
+                    fast_path_used=True,
+                    input_tokens=0,
+                    output_tokens=0,
+                    cached_input_tokens=0,
+                    total_tokens=0,
+                    agent_iterations=0,
+                    tools_used=[pending.tool_name],
+                    latency_ms=round((time.perf_counter() - started) * 1000, 2),
+                    estimated_cost_usd=0.0,
+                    cache_hits={"fast_path": True},
+                    budget_snapshot={},
+                    ui_card=confirm_card.model_dump(mode="json") if confirm_card else None,
+                    pending_action=None,
+                    active_state_patch={"last_intent": "confirm", "last_booking_code": code},
+                    task_succeeded=True,
+                )
+            ) is not None
         logger.debug("Confirmation succeeded user=%s thread=%s tool=%s code=%s", resolved_uid, request.thread_id, pending.tool_name, code)
         return AgentResponse(
             thread_id=request.thread_id,
@@ -886,4 +925,5 @@ class AgentService:
             sentiment=intent_info.sentiment if intent_info else "neutral",
             fast_path_used=True,
             agent_role=resolved_role,
+            turn_persisted=confirm_persisted,
         )

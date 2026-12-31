@@ -477,7 +477,7 @@ async def run_all_tests() -> None:
             headers={"Authorization": f"Bearer {token_a}"},
             timeout=10.0,
         )
-        assert gw_msgs.status_code == 200 and len(gw_msgs.json()["messages"]) >= 2, gw_msgs.text
+        assert gw_msgs.status_code == 200 and len(gw_msgs.json()["messages"]) == 2, gw_msgs.text
         gw_metrics = httpx.get(
             f"{BACKEND_URL}/api/agent/metrics",
             headers={"Authorization": f"Bearer {token_a}"},

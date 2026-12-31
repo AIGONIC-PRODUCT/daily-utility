@@ -26,20 +26,37 @@ def _get_catalog_tables() -> dict[str, Table]:
 _TERM_SYNONYMS: dict[str, tuple[str, ...]] = {
     "plumber": ("plumb", "pipe", "leak", "tap", "drain"),
     "plumbing": ("plumb", "pipe", "leak", "tap", "drain"),
+    "toilet": ("plumb", "pipe", "leak", "tap", "drain", "bathroom"),
+    "sink": ("plumb", "pipe", "leak", "tap", "drain", "kitchen"),
+    "tap": ("plumb", "pipe", "leak", "tap", "drain"),
+    "leak": ("plumb", "pipe", "leak", "tap", "drain"),
     "electrician": ("electric", "wiring", "switch", "fan", "light"),
     "electrical": ("electric", "wiring", "switch", "fan", "light"),
-    "cleaner": ("clean", "housekeeping"),
-    "cleaning": ("clean", "housekeeping"),
+    "wiring": ("electric", "wiring", "switch", "fan", "light"),
+    "switch": ("electric", "wiring", "switch", "fan", "light"),
+    "fan": ("electric", "wiring", "switch", "fan", "light"),
+    "light": ("electric", "wiring", "switch", "fan", "light"),
+    "cleaner": ("clean", "housekeeping", "sanitize"),
+    "cleaning": ("clean", "housekeeping", "sanitize"),
+    "sanitize": ("clean", "housekeeping", "sanitize"),
     "ac": ("ac", "air conditioner", "cooling"),
+    "fridge": ("refrigerator", "appliance", "ac"),
+    "refrigerator": ("refrigerator", "appliance", "ac"),
+    "washing": ("washing", "washer", "appliance"),
+    "washer": ("washing", "washer", "appliance"),
+    "appliance": ("ac", "washing", "refrigerator"),
+    "carpenter": ("carpentry", "wood", "door", "furniture"),
+    "painter": ("painting", "paint", "wall"),
     "elderly": ("elder", "senior", "care"),
 }
 
 
 _BROAD_CATALOG_TERMS: frozenset[str] = frozenset({
-    "all", "any", "available", "browse", "catalog", "catalogue",
-    "categories", "category", "do", "every", "everything", "find",
-    "list", "me", "menu", "offer", "options", "search", "service",
-    "services", "show", "what", "you",
+    "a", "all", "an", "any", "available", "book", "browse", "catalog", "catalogue",
+    "categories", "category", "do", "every", "everything", "find", "fix", "for",
+    "help", "hire", "i", "list", "me", "menu", "my", "need", "offer", "options",
+    "order", "please", "repair", "schedule", "search", "send", "service",
+    "services", "show", "the", "urgent", "urgently", "want", "what", "you",
 })
 
 
@@ -74,7 +91,7 @@ def query_services_and_professionals_sync(
     location: str | None = None,
     limit: int = 10,
 ) -> dict[str, Any]:
-    """Run a single-round-trip read-only catalog + approved professionals query."""
+    """Query matching active services and approved professionals from Postgres."""
     if SessionLocal is None:
         raise RuntimeError("DATABASE_URL is not configured")
     tables = _get_catalog_tables()

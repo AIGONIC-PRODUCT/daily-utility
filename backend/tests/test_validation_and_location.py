@@ -63,21 +63,22 @@ class ValidationAndLocationTests(unittest.TestCase):
             WorkerLeaveCreate(start_date=now + timedelta(days=2), end_date=now)
 
     def test_persistent_user_location_lifecycle(self):
-        # Register or login via OTP using a unique customer number
+        from unittest.mock import patch
+
         mobile = "+919876500123"
-        self.client.post("/api/auth/otp/send", json={"mobile": mobile, "purpose": "register"})
-        # Use existing seeded customer test login via password or OTP dev check
-        cfg = self.client.get("/api/auth/config").json()
-        if not cfg.get("test_logins_enabled"):
-            self.skipTest("Test accounts disabled")
-        res = self.client.post("/api/auth/login/password", json={
-            "email_or_id": "customer.test@workerconnect.local",
-            "password": "CustomerTest123!",
-            "role": "customer",
-        })
-        if res.status_code != 200:
-            self.skipTest(f"Seeded login unavailable: {res.status_code}")
-        token = res.json()["access_token"]
+        sent_otps: list[str] = []
+        with patch("app.endpoint.v1.auth.router._send_otp_sms", side_effect=lambda _m, c: sent_otps.append(c)):
+            send_res = self.client.post("/api/auth/otp/send", json={"mobile": mobile, "purpose": "register"})
+        self.assertEqual(send_res.status_code, 200, send_res.text)
+        code = sent_otps[0]
+        verify_res = self.client.post("/api/auth/otp/verify", json={"mobile": mobile, "purpose": "register", "otp": code})
+        self.assertEqual(verify_res.status_code, 200, verify_res.text)
+        reg_res = self.client.post(
+            "/api/auth/register",
+            json={"mobile": mobile, "purpose": "register", "otp": code, "name": "Location Tester", "role": "customer"},
+        )
+        self.assertEqual(reg_res.status_code, 201, reg_res.text)
+        token = reg_res.json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
 
         saved = self.client.put(

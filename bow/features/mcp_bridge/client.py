@@ -39,6 +39,14 @@ READ_ONLY_TOOLS = frozenset({
     "plan_booking_context",
     "list_my_bookings",
     "get_booking_details",
+    "get_booking_status",
+    "get_my_jobs",
+    "get_worker_location",
+    "get_work_photos",
+    "get_earnings_summary",
+    "get_payment_status",
+    "get_invoice",
+    "get_booking_messages",
 })
 IDEMPOTENT_WRITE_TOOLS = frozenset({"create_booking"})
 NON_IDEMPOTENT_TOOLS = frozenset({"update_booking", "cancel_booking"})
@@ -128,6 +136,8 @@ class BowMCPClient:
         if req_id and req_id != "-":
             headers["X-Request-ID"] = req_id
         inject(headers)
+        if settings.backend_vercel_protection_bypass_secret:
+            headers["x-vercel-protection-bypass"] = settings.backend_vercel_protection_bypass_secret
         url = f"{settings.backend_url.rstrip('/')}/api/auth/mcp-token"
         set_request_stage("backend.auth_mcp_token")
         t0 = time.perf_counter()
@@ -142,8 +152,12 @@ class BowMCPClient:
         logger.debug("Backend token exchange status=%s elapsed_ms=%.2f", resp.status_code, (time.perf_counter() - t0) * 1000)
         if resp.status_code in (401, 403):
             raise MCPAuthError("User authentication token is invalid or expired")
-        if resp.status_code >= 400:
+        if not resp.is_success:
             logger.error("Backend token exchange returned %s", resp.status_code)
+            if 300 <= resp.status_code < 400:
+                raise MCPUnavailableError(
+                    "Backend returned a redirect; check BACKEND_URL and its Vercel protection bypass secret"
+                )
             raise MCPUnavailableError(f"Backend token exchange failed ({resp.status_code})")
 
         payload = resp.json()
@@ -187,6 +201,8 @@ class BowMCPClient:
         if req_id and req_id != "-":
             headers["X-Request-ID"] = req_id
         inject(headers)
+        if settings.backend_vercel_protection_bypass_secret:
+            headers["x-vercel-protection-bypass"] = settings.backend_vercel_protection_bypass_secret
         url = f"{settings.backend_url.rstrip('/')}/api/auth/me"
         set_request_stage("backend.auth_me")
         t0 = time.perf_counter()
@@ -201,8 +217,12 @@ class BowMCPClient:
         logger.debug("Backend /api/auth/me status=%s elapsed_ms=%.2f", resp.status_code, (time.perf_counter() - t0) * 1000)
         if resp.status_code in (401, 403):
             raise MCPAuthError("User authentication token is invalid or expired")
-        if resp.status_code >= 400:
+        if not resp.is_success:
             logger.error("Backend /api/auth/me returned %s", resp.status_code)
+            if 300 <= resp.status_code < 400:
+                raise MCPUnavailableError(
+                    "Backend returned a redirect; check BACKEND_URL and its Vercel protection bypass secret"
+                )
             raise MCPUnavailableError(f"Backend profile lookup failed ({resp.status_code})")
         profile = resp.json()
         self._cache_set(self._profile_cache, cache_key, profile, now_monotonic + 15.0)
@@ -215,6 +235,8 @@ class BowMCPClient:
             headers["X-Service-Token"] = create_bow_service_token()
         except RuntimeError as exc:
             raise MCPAuthError(str(exc)) from exc
+        if settings.mcp_vercel_protection_bypass_secret:
+            headers["x-vercel-protection-bypass"] = settings.mcp_vercel_protection_bypass_secret
         req_id = get_request_id()
         if req_id and req_id != "-":
             headers["X-Request-ID"] = req_id
@@ -226,15 +248,36 @@ class BowMCPClient:
         started = time.perf_counter()
         health_url = self._health_url()
         try:
+            headers = {}
+            if settings.mcp_vercel_protection_bypass_secret:
+                headers["x-vercel-protection-bypass"] = settings.mcp_vercel_protection_bypass_secret
             resp = await self._get_http_client().get(
                 health_url,
                 params={"shallow": "true"},
+                headers=headers,
                 timeout=settings.mcp_connect_timeout_seconds,
             )
             latency_ms = round((time.perf_counter() - started) * 1000, 2)
-            body = resp.json() if resp.content else {}
+            if not resp.is_success:
+                error = f"HTTP {resp.status_code}"
+                if 300 <= resp.status_code < 400:
+                    error += " redirect; check deployment access protection and MCP_SERVER_URL"
+                return {
+                    "reachable": False,
+                    "status_code": resp.status_code,
+                    "latency_ms": latency_ms,
+                    "error": error,
+                }
+            if "application/json" not in resp.headers.get("content-type", "").lower():
+                return {
+                    "reachable": False,
+                    "status_code": resp.status_code,
+                    "latency_ms": latency_ms,
+                    "error": "MCP health endpoint returned non-JSON content",
+                }
+            body = resp.json()
             return {
-                "reachable": resp.status_code < 500,
+                "reachable": True,
                 "status_code": resp.status_code,
                 "latency_ms": latency_ms,
                 "details": body,
@@ -298,6 +341,8 @@ class BowMCPClient:
         max_attempts: int,
         tool_name: str | None = None,
     ) -> tuple[_T | None, Exception | None]:
+        if not settings.mcp_server_url:
+            raise MCPUnavailableError("MCP_SERVER_URL is not configured")
         last_exc: Exception | None = None
         for attempt in range(max_attempts):
             try:
@@ -330,6 +375,7 @@ class BowMCPClient:
                 raise MCPToolCallError(str(exc)) from exc
             except Exception as exc:
                 last_exc = exc
+                err_str = str(exc)
                 logger.warning(
                     "MCP transport/call exception attempt=%d/%d op=%s url=%s error=%s: %s",
                     attempt + 1,
@@ -339,7 +385,11 @@ class BowMCPClient:
                     type(exc).__name__,
                     exc,
                 )
-                if tool_name and ("401" in str(exc) or "unauthorized" in str(exc).lower()):
+                if "302" in err_str or "307" in err_str or "redirect" in err_str.lower():
+                    raise MCPUnavailableError(
+                        "MCP server returned a redirect; check MCP_SERVER_URL and its Vercel protection bypass secret"
+                    ) from exc
+                if tool_name and ("401" in err_str or "unauthorized" in err_str.lower()):
                     cache_key = hashlib.sha256(user_bearer_token.strip().encode("utf-8")).hexdigest()
                     self._mcp_token_cache.pop(cache_key, None)
                     raise MCPAuthError("MCP rejected user credentials") from exc

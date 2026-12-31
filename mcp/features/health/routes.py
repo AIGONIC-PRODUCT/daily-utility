@@ -52,9 +52,14 @@ def register_health_routes(mcp: FastMCP) -> None:
         else:
             try:
                 resp = await get_backend_client().get("/api/health", params={"shallow": "true"}, timeout=6.0)
-                backend_ok = resp.status_code == 200
-                if not backend_ok:
+                if not resp.is_success:
                     backend_error = f"HTTP {resp.status_code}"
+                    if 300 <= resp.status_code < 400:
+                        backend_error += " redirect; check deployment access protection and BACKEND_URL"
+                elif "application/json" not in resp.headers.get("content-type", "").lower():
+                    backend_error = "Backend health endpoint returned non-JSON content"
+                else:
+                    backend_ok = True
             except httpx.HTTPError as exc:
                 logger.warning("MCP /health backend probe failed (%s: %s) url=%s", type(exc).__name__, exc, settings.backend_url)
                 backend_ok = False

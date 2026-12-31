@@ -248,21 +248,40 @@ async def run_tests() -> None:
             assert metrics["tokens_per_tool_call"] > 0
 
         # 4. Verify REST endpoints (/agent/sessions, /agent/sessions/{id}/messages, /agent/metrics)
+        from features.auth.tokens import verify_backend_service_token
+        import jwt as _jwt
+        from datetime import datetime, timedelta, timezone
+
+        bow_settings.service_auth_secret = orig_secret or "test-shared-service-secret-32-bytes"
+        now_dt = datetime.now(timezone.utc)
+        svc_tok = _jwt.encode(
+            {
+                "sub": "svc:aigonic-backend",
+                "iss": bow_settings.jwt_issuer,
+                "aud": bow_settings.bow_jwt_audience,
+                "iat": now_dt,
+                "exp": now_dt + timedelta(seconds=60),
+            },
+            bow_settings.service_auth_secret,
+            algorithm=bow_settings.jwt_algorithm,
+        )
+        verify_backend_service_token(svc_tok)
         ctx_api = AgentUserContext(user_id=uid, name="Devika", role="customer")
         bow_main.app.dependency_overrides[get_agent_service] = lambda: svc
         bow_main.app.dependency_overrides[get_agent_context] = lambda: ctx_api
         client = TestClient(bow_main.app)
         try:
-            res_s = client.get("/agent/sessions")
-            assert res_s.status_code == 200
+            svc_hdrs = {"X-Service-Token": svc_tok}
+            res_s = client.get("/agent/sessions", headers=svc_hdrs)
+            assert res_s.status_code == 200, res_s.text
             assert len(res_s.json()["sessions"]) == 1
 
-            res_m = client.get(f"/agent/sessions/{created_thread}/messages")
-            assert res_m.status_code == 200
+            res_m = client.get(f"/agent/sessions/{created_thread}/messages", headers=svc_hdrs)
+            assert res_m.status_code == 200, res_m.text
             assert len(res_m.json()["messages"]) == 10
 
-            res_metrics = client.get("/agent/metrics")
-            assert res_metrics.status_code == 200
+            res_metrics = client.get("/agent/metrics", headers=svc_hdrs)
+            assert res_metrics.status_code == 200, res_metrics.text
             assert res_metrics.json()["executions"] == 5
         finally:
             bow_main.app.dependency_overrides.clear()

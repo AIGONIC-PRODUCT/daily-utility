@@ -177,6 +177,7 @@ async def build_degraded_response(
                     intent=intent_info.intent,
                     sentiment=intent_info.sentiment,
                     fast_path_used=False,
+                    agent_role=ctx.role,
                 )
         except Exception:
             pass
@@ -223,4 +224,5 @@ async def build_degraded_response(
         intent=intent_info.intent,
         sentiment=intent_info.sentiment,
         fast_path_used=False,
+        agent_role=ctx.role,
     )

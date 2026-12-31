@@ -221,3 +221,91 @@ export async function reverseGeocodeAddress(latitude: number, longitude: number)
   const data = await fetchNominatimReverse(latitude, longitude, { zoom: 18, timeoutMs: 7000 });
   return formatReadableAddress(data);
 }
+
+/** Build a ws/wss URL anchored at API_URL, appending a token query parameter when given. */
+export function buildApiWebSocketUrl(path: string, token?: string | null): URL {
+  const apiUrl = new URL(API_URL, window.location.origin);
+  const cleanBase = apiUrl.pathname.replace(/\/$/, '');
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  const socketUrl = new URL(`${cleanBase}${cleanPath}`, apiUrl);
+  socketUrl.protocol = apiUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+  if (token) {
+    socketUrl.searchParams.set('token', token);
+  }
+  return socketUrl;
+}
+
+export interface ResilientSocketOptions {
+  url: string | URL;
+  onMessage: (event: MessageEvent<string>) => void;
+  onOpen?: () => void;
+  onFallback?: () => void;
+  maxHandshakeFailures?: number;
+  baseDelayMs?: number;
+}
+
+/**
+ * Connect a WebSocket with bounded retries that yields cleanly when serverless
+ * hosts reject upgrades before the socket opens.
+ */
+export function connectResilientSocket(options: ResilientSocketOptions): () => void {
+  const maxFailures = options.maxHandshakeFailures ?? 2;
+  const baseDelayMs = options.baseDelayMs ?? 2000;
+  let socket: WebSocket | undefined;
+  let retryTimer = 0;
+  let stopped = false;
+  let openedOnce = false;
+  let fallbackFired = false;
+  let consecutiveFailures = 0;
+
+  const connect = () => {
+    if (stopped) return;
+    let openedThisAttempt = false;
+    try {
+      socket = new WebSocket(options.url);
+    } catch {
+      if (!fallbackFired) {
+        fallbackFired = true;
+        options.onFallback?.();
+      }
+      return;
+    }
+
+    socket.onopen = () => {
+      openedThisAttempt = true;
+      openedOnce = true;
+      fallbackFired = false;
+      consecutiveFailures = 0;
+      options.onOpen?.();
+    };
+    socket.onmessage = (event) => {
+      if (typeof event.data === 'string') {
+        options.onMessage(event as MessageEvent<string>);
+      }
+    };
+    socket.onclose = () => {
+      if (stopped) return;
+      consecutiveFailures = openedThisAttempt ? 0 : consecutiveFailures + 1;
+      if (consecutiveFailures >= maxFailures) {
+        if (!fallbackFired) {
+          fallbackFired = true;
+          options.onFallback?.();
+        }
+        if (!openedOnce) {
+          return;
+        }
+      }
+      const delay = openedThisAttempt
+        ? baseDelayMs
+        : Math.min(baseDelayMs * Math.max(1, consecutiveFailures), 15000);
+      retryTimer = window.setTimeout(connect, delay);
+    };
+  };
+
+  connect();
+  return () => {
+    stopped = true;
+    window.clearTimeout(retryTimer);
+    socket?.close();
+  };
+}

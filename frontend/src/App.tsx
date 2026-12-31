@@ -5,7 +5,7 @@ import { Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams, 
 import { AlertTriangle, Activity, ArrowDown, ArrowLeft, ArrowRight, Bell, Bot, CalendarDays, Camera, Check, ChevronRight, Clock3, Copy, CreditCard, ExternalLink, Eye, FileText, Headphones, Home, LogOut, MapPin, MessageSquare, Mic, Moon, Phone, RefreshCw, RotateCcw, Search, Settings, Share2, ShieldCheck, Sparkles, Star, Trash2, Upload, UserRound, Users, Volume2, Wallet, Wrench, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
-import { API_URL, ApiError, TOKEN_KEY, api, download, getAccessToken, getCurrentCoordinates, isUnauthorizedError, reverseGeocodeAddress, setAccessToken, subscribeUnauthorized } from './services/api';
+import { API_URL, ApiError, TOKEN_KEY, api, buildApiWebSocketUrl, connectResilientSocket, download, getAccessToken, getCurrentCoordinates, isUnauthorizedError, reverseGeocodeAddress, setAccessToken, subscribeUnauthorized } from './services/api';
 import type { Booking, NotificationItem, Service, ServiceCategory, User } from './features/types';
 import { assignUniqueServiceImages, getServiceImage } from './features/service-media';
 import { useAuthStore } from './features/auth/auth-store';
@@ -896,42 +896,32 @@ function BookingDetail() {
   bookingPaymentStatusRef.current = booking?.payment_status;
 
   useEffect(() => {
-    let socket: WebSocket | undefined;
-    let retryTimer = 0;
     let stopped = false;
     const token = getAccessToken();
-    const connect = () => {
-      if (stopped || !token) return;
-      const apiUrl = new URL(API_URL, window.location.origin);
-      const socketUrl = new URL(`${apiUrl.pathname}/ws/bookings/${encodeURIComponent(id)}/location`, apiUrl);
-      socketUrl.protocol = apiUrl.protocol === 'https:' ? 'wss:' : 'ws:';
-      socketUrl.searchParams.set('token', token);
-      socket = new WebSocket(socketUrl);
-      socket.onmessage = (event) => {
-        try {
-          const message = JSON.parse(event.data) as { type?: string; data?: Booking['location'] };
-          if (message.type === 'booking_update') {
-            void refresh().catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Could not refresh booking status.'));
-          } else if (message.type === 'booking_message') {
-            setMessageSignal((count) => count + 1);
-            void refresh().catch(() => undefined);
-          } else if (message.type === 'location') {
-            if (message.data === null) {
-              setLiveLocation(null);
-            } else if (message.data && Number.isFinite(message.data.latitude) && Number.isFinite(message.data.longitude)) {
-              setLiveLocation(message.data);
+    const cleanupSocket = token
+      ? connectResilientSocket({
+          url: buildApiWebSocketUrl(`/ws/bookings/${encodeURIComponent(id)}/location`, token),
+          onMessage: (event) => {
+            try {
+              const message = JSON.parse(event.data) as { type?: string; data?: Booking['location'] };
+              if (message.type === 'booking_update') {
+                void refresh().catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Could not refresh booking status.'));
+              } else if (message.type === 'booking_message') {
+                setMessageSignal((count) => count + 1);
+                void refresh().catch(() => undefined);
+              } else if (message.type === 'location') {
+                if (message.data === null) {
+                  setLiveLocation(null);
+                } else if (message.data && Number.isFinite(message.data.latitude) && Number.isFinite(message.data.longitude)) {
+                  setLiveLocation(message.data);
+                }
+              }
+            } catch {
+              setError('Received an unreadable live booking update.');
             }
-          }
-        } catch {
-          setError('Received an unreadable live booking update. Reconnecting…');
-        }
-      };
-      socket.onclose = () => {
-        if (!stopped) retryTimer = window.setTimeout(connect, 2000);
-      };
-      socket.onerror = () => socket?.close();
-    };
-    connect();
+          },
+        })
+      : undefined;
     const bookingPollTimer = window.setInterval(() => {
       const currentStatus = bookingStatusRef.current;
       const currentPaymentStatus = bookingPaymentStatusRef.current || '';
@@ -957,10 +947,9 @@ function BookingDetail() {
     }, 10000);
     return () => {
       stopped = true;
-      window.clearTimeout(retryTimer);
       window.clearInterval(bookingPollTimer);
       window.clearInterval(pollTimer);
-      socket?.close();
+      cleanupSocket?.();
     };
   }, [id]);
 

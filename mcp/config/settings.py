@@ -1,4 +1,5 @@
 from functools import lru_cache
+import os
 from pathlib import Path
 
 from pydantic import field_validator, model_validator
@@ -9,14 +10,16 @@ from sqlalchemy.engine import URL
 MCP_DIR = Path(__file__).resolve().parents[1]
 BOW_ENV_FILE = MCP_DIR.parent / "bow" / ".env"
 MCP_ENV_FILE = MCP_DIR / ".env"
+_ON_VERCEL = os.getenv("VERCEL") == "1"
 
 
 class Settings(BaseSettings):
     """MCP server settings loaded from bow/.env (infra defaults) and mcp/.env."""
 
     # Server / FastMCP HTTP transport
-    app_env: str = "development"
-    backend_url: str = "http://127.0.0.1:8000"
+    app_env: str = "production" if _ON_VERCEL else "development"
+    backend_url: str = "" if _ON_VERCEL else "http://127.0.0.1:8000"
+    backend_vercel_protection_bypass_secret: str = ""
     mcp_host: str = "0.0.0.0"
     mcp_port: int = 8001
     mcp_path: str = "/mcp"
@@ -47,17 +50,29 @@ class Settings(BaseSettings):
     logfire_service_version: str = "1.0.0"
 
     # Debug Logging
-    debug_log_enabled: bool = True
-    log_level: str = "DEBUG"
-    mcp_debug_log_file: str = str(MCP_DIR / "logs" / "mcp_debug.log")
+    debug_log_enabled: bool = not _ON_VERCEL
+    log_level: str = "INFO" if _ON_VERCEL else "DEBUG"
+    mcp_debug_log_file: str = "" if _ON_VERCEL else str(MCP_DIR / "logs" / "mcp_debug.log")
     stall_warn_seconds: float = 5.0
 
     model_config = SettingsConfigDict(
-        env_file=(str(BOW_ENV_FILE), str(MCP_ENV_FILE)),
+        env_file=None if _ON_VERCEL else (str(BOW_ENV_FILE), str(MCP_ENV_FILE)),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
     )
+
+    @field_validator("mcp_debug_log_file", mode="before")
+    @classmethod
+    def use_writable_vercel_log_file(cls, value: str) -> str:
+        raw = str(value or "").strip()
+        if not raw:
+            return ""
+        if os.getenv("VERCEL") == "1":
+            p = Path(raw)
+            if not p.is_absolute() or not p.is_relative_to("/tmp"):
+                return ""
+        return raw
 
     @field_validator("backend_url", mode="before")
     @classmethod
@@ -68,6 +83,8 @@ class Settings(BaseSettings):
         if "://" not in raw:
             scheme = "http://" if raw.startswith(("127.0.0.1", "localhost")) else "https://"
             raw = f"{scheme}{raw}"
+        if os.getenv("VERCEL") == "1" and raw.startswith(("http://127.0.0.1", "http://localhost")):
+            return ""
         if raw.lower().endswith("/api"):
             raw = raw[:-4].rstrip("/")
         return raw
